@@ -61,7 +61,7 @@ ig media comment <ref> "text"              # comment
 ig user follow <username>                  # follow / unfollow / block / unblock
 ig story like <username>                   # like all their active stories
 ig media share <ref> --to <user>           # share a post via DM
-ig dm watch <your-post> --trigger "word" -m "msg {user}!" --dry-run   # auto-DM commenters
+ig dm watch <post> -k link -k "send it" -m "msg {user}!" -r "check DMs" -r "sent it!" --dry-run
 ```
 
 ### Post
@@ -70,7 +70,10 @@ ig post photo img.jpg -c "caption"
 ig post video v.mp4 -c "caption"
 ig post reel r.mp4 -c "caption"
 ig post album a.jpg b.jpg -c "caption"
-ig post story s.jpg
+ig post story s.jpg --mention user --link URL --hashtag tag --location "Paris" --poll "Q|A|B"
+ig post reshare <ref> --background bg.jpg   # share a post to your story
+ig post note "text" --music "song name"     # note / music note (inbox bubble)
+ig post reel r.mp4 --music "song name"      # reel with a song attached
 ig post batch manifest.json --delay 300    # JSON manifest, paced, --dry-run to validate
 ```
 

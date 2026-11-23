@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import List, Optional
 
 import typer
-from instagrapi.types import StoryHashtag, StoryLink, StoryMention
+from instagrapi.types import (
+    StoryHashtag,
+    StoryLink,
+    StoryLocation,
+    StoryMention,
+    StoryPoll,
+)
 
 from ..client import friendly_errors, get_client, persist_session
 from ..output import console, err, info, ok, warn
@@ -42,7 +48,7 @@ def _common(cl, caption, caption_file, tags, location, at):
     return kwargs
 
 
-def _story_extras(cl, mentions, link, hashtag):
+def _story_extras(cl, mentions, link, hashtag, location=None, poll=None):
     kwargs = {}
     if mentions:
         kwargs["mentions"] = [
@@ -61,6 +67,25 @@ def _story_extras(cl, mentions, link, hashtag):
             StoryHashtag(
                 hashtag=cl.hashtag_info_v1(hashtag.lstrip("#")),
                 x=0.5, y=0.5, width=0.5, height=0.22,
+            )
+        ]
+    if location:
+        kwargs["locations"] = [
+            StoryLocation(
+                location=resolve_location(cl, location),
+                x=0.5, y=0.5, width=0.6, height=0.15,
+            )
+        ]
+    if poll:
+        parts = [p.strip() for p in poll.split("|")]
+        if len(parts) < 3:
+            err("Poll needs format: --poll 'Question|Option A|Option B'")
+            raise typer.Exit(1)
+        kwargs["polls"] = [
+            StoryPoll(
+                question=parts[0],
+                options=[{"text": t, "count": 0} for t in parts[1:]],
+                x=0.5, y=0.5, width=0.7, height=0.3,
             )
         ]
     return kwargs
@@ -114,13 +139,28 @@ def reel(
     thumbnail: Optional[Path] = typer.Option(None, "--thumbnail", exists=True),
     tag: List[str] = TagOpt,
     location: Optional[str] = LocationOpt,
+    music: Optional[str] = typer.Option(None, "--music", help="Song to attach, e.g. 'billie eilish birds'"),
 ):
-    """Post a reel."""
+    """Post a reel. --music searches Instagram's catalog and attaches the first match."""
     cl = get_client()
     kw = _common(cl, caption, caption_file, tag, location, None)
     if thumbnail:
         kw["thumbnail"] = thumbnail
-    media = cl.clip_upload(path, **kw)
+    if music:
+        tracks = cl.search_music(music)
+        if not tracks:
+            err(f"No music found for '{music}'")
+            raise typer.Exit(1)
+        tr = tracks[0]
+        console.print(f"[dim]music: {getattr(tr,'title','?')} — {getattr(tr,'display_artist','?')}[/dim]")
+        media = cl.clip_upload_with_music(
+            path, read_caption(caption, caption_file), track=tr,
+            thumbnail=thumbnail,
+            usertags=kw.get("usertags", []), location=kw.get("location"),
+            product="music_in_feed",
+        )
+    else:
+        media = cl.clip_upload(path, **kw)
     persist_session(cl)
     ok(f"Reel posted: https://instagram.com/reel/{media.code}/ (pk {media.pk})")
 
@@ -151,16 +191,42 @@ def story(
     mention: List[str] = typer.Option([], "--mention", "-m", help="Mention a user (repeatable)"),
     link: Optional[str] = typer.Option(None, "--link", help="Add a link sticker URL"),
     hashtag: Optional[str] = typer.Option(None, "--hashtag", help="Add a hashtag sticker"),
+    location: Optional[str] = typer.Option(None, "--location", "-l", help="Place name or 'lat,lng' sticker"),
+    poll: Optional[str] = typer.Option(None, "--poll", help="Poll sticker: 'Question|Opt A|Opt B'"),
 ):
-    """Post a story (auto-detects photo vs video)."""
+    """Post a story (auto-detects photo vs video).
+
+    Stickers: --mention @user, --link URL, --hashtag tag, --location place,
+    --poll 'Q|A|B'. Stack them as needed.
+    """
     cl = get_client()
-    kw = {"caption": read_caption(caption, None), **_story_extras(cl, mention, link, hashtag)}
+    kw = {
+        "caption": read_caption(caption, None),
+        **_story_extras(cl, mention, link, hashtag, location, poll),
+    }
     if is_video(path):
         s = cl.video_upload_to_story(path, **kw)
     else:
         s = cl.photo_upload_to_story(path, **kw)
     persist_session(cl)
     ok(f"Story posted (pk {s.pk})")
+
+
+@app.command()
+@friendly_errors
+def reshare(
+    ref: str = typer.Argument(..., help="Post/reel to share to YOUR story (URL, shortcode or pk)"),
+    background: Optional[Path] = typer.Option(None, "--background", "-b", help="Custom background image"),
+    caption: str = CaptionOpt,
+):
+    """Share someone's post to your story (the 'add post to story' feature)."""
+    cl = get_client()
+    pk = resolve_media_pk(cl, ref)
+    s = cl.media_share_to_story(
+        str(pk), background=background, caption=read_caption(caption, None)
+    )
+    persist_session(cl)
+    ok(f"Shared {ref} to your story (story pk {s.pk})")
 
 
 @app.command()
@@ -249,12 +315,23 @@ def note(
     close_friends: bool = typer.Option(
         False, "--close-friends", "-c", help="Audience: close friends (default: mutual followers)"
     ),
+    music: Optional[str] = typer.Option(None, "--music", help="Attach a song, e.g. 'tame impala patience'"),
 ):
-    """Post an Instagram Note (the thought bubble over the DM inbox)."""
+    """Post an Instagram Note (the thought bubble over the DM inbox).
+    --music attaches a song (first catalog match)."""
     from instagrapi.mixins.note import NoteAudience
 
     cl = get_client()
     aud = NoteAudience.CLOSE_FRIENDS if close_friends else NoteAudience.MUTUAL_FOLLOWERS
-    n = cl.create_note(text, audience=aud)
+    if music:
+        tracks = cl.search_music(music)
+        if not tracks:
+            err(f"No music found for '{music}'")
+            raise typer.Exit(1)
+        tr = tracks[0]
+        console.print(f"[dim]music: {getattr(tr,'title','?')} — {getattr(tr,'display_artist','?')}[/dim]")
+        n = cl.create_music_note(tr, text, audience=aud)
+    else:
+        n = cl.create_note(text, audience=aud)
     persist_session(cl)
     ok(f"Note posted: \"{getattr(n, 'text', text)}\" (audience: {'close friends' if close_friends else 'mutual followers'})")

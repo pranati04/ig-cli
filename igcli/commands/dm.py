@@ -309,11 +309,11 @@ def watch(
     jitter: int = typer.Option(30, "--jitter", help="Random extra seconds"),
     poll: int = typer.Option(0, "--poll", help="Re-scan every N seconds (0 = run once)"),
     resend: bool = typer.Option(False, "--resend", help="Ignore the sent log"),
-    reply: Optional[str] = typer.Option(
-        None,
+    reply: List[str] = typer.Option(
+        [],
         "--reply",
         "-r",
-        help="Also reply to their comment, e.g. 'Check your DMs {user}! 📩' ({user}/{name} work)",
+        help="Reply to their comment (repeatable = random variant). {user}/{name} work",
     ),
     log: Path = typer.Option(
         CONFIG_DIR / "dm_watch_sent.json", "--log", help="Per-post sent log"
@@ -336,9 +336,7 @@ def watch(
             sent_log = _json.loads(log.read_text())
         except (ValueError, OSError):
             pass
-    for t in (text, reply):
-        if t is None:
-            continue
+    for t in [text, *reply]:
         try:
             t.format(user="u", name="n")
         except (KeyError, IndexError) as e:
@@ -396,7 +394,9 @@ def watch(
                     ok(f"[{i + 1}/{len(hits)}] DM sent to @{u.username}")
                     if reply:
                         try:
-                            rtext = reply.format(user=u.username, name=u.full_name or u.username)
+                            rtext = random.choice(reply).format(
+                                user=u.username, name=u.full_name or u.username
+                            )
                             cl.media_comment(str(media_pk), rtext, replied_to_comment_id=int(c.pk))
                             ok(f"  ↳ replied to @{u.username}'s comment")
                         except ClientError as e:
