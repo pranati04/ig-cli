@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 import typer
 
-from ..client import friendly_errors, get_client, persist_session
-from ..output import console, dump_json, ok, print_or_json, slim_user, user_table, want_json
+from ..client import CONFIG_DIR, friendly_errors, get_client, persist_session
+from ..output import console, dump_json, err, ok, print_or_json, slim_user, user_table, want_json, warn
 from ..util import resolve_user_id, self_user_id
 
 app = typer.Typer(help="Users: info, followers, follow/unfollow, requests.", no_args_is_help=True)
@@ -237,3 +238,107 @@ def friendship(username: str = typer.Argument(...), as_json: bool = JsonOpt):
         dump_json(rel)
         return
     console.print(rel)
+
+
+@app.command()
+@friendly_errors
+def mute(
+    usernames: list[str] = typer.Argument(...),
+    posts: bool = typer.Option(True, "--posts/--no-posts", help="Mute their posts"),
+    stories: bool = typer.Option(True, "--stories/--no-stories", help="Mute their stories"),
+):
+    """Mute users you follow (they can't tell)."""
+    cl = get_client()
+    for name in usernames:
+        uid = resolve_user_id(cl, name)
+        if posts:
+            cl.mute_posts_from_follow(uid)
+        if stories:
+            cl.mute_stories_from_follow(uid)
+        ok(f"Muted {name} ({'posts' if posts else ''}{'+' if posts and stories else ''}{'stories' if stories else ''})")
+    persist_session(cl)
+
+
+@app.command()
+@friendly_errors
+def unmute(
+    usernames: list[str] = typer.Argument(...),
+    posts: bool = typer.Option(True, "--posts/--no-posts"),
+    stories: bool = typer.Option(True, "--stories/--no-stories"),
+):
+    """Unmute users."""
+    cl = get_client()
+    for name in usernames:
+        uid = resolve_user_id(cl, name)
+        if posts:
+            cl.unmute_posts_from_follow(uid)
+        if stories:
+            cl.unmute_stories_from_follow(uid)
+        ok(f"Unmuted {name}")
+    persist_session(cl)
+
+
+@app.command()
+@friendly_errors
+def pinned(username: str = typer.Argument("me"), as_json: bool = JsonOpt):
+    """Show a user's pinned posts (up to 3 on their grid)."""
+    cl = get_client()
+    medias = cl.user_pinned_medias(resolve_user_id(cl, username))
+    persist_session(cl)
+    from ..output import media_table, slim_media
+
+    print_or_json(as_json, medias, media_table, slim=slim_media)
+
+
+@app.command()
+@friendly_errors
+def unfollowers(
+    username: str = typer.Argument("me", help="Account to diff (default: you)"),
+    rescan: bool = typer.Option(False, "--rescan", help="Rebuild the baseline snapshot"),
+    snapshot_file: Path = typer.Option(
+        None, "--file", help="Snapshot file (default: ~/.config/igcli/followers_<profile>.json)"
+    ),
+    as_json: bool = JsonOpt,
+):
+    """Who unfollowed (or newly followed) since the last snapshot.
+
+    First run just saves the baseline; later runs diff against it.
+    """
+    import json as _json
+
+    cl = get_client()
+    uid = resolve_user_id(cl, username)
+    followers = cl.user_followers(uid)
+    pks = {str(p) for p in followers.keys()}
+    sf = snapshot_file or CONFIG_DIR / f"followers_{username.replace('@','')}.json"
+    old = {}
+    if sf.exists() and not rescan:
+        try:
+            old = _json.loads(sf.read_text())
+        except (ValueError, OSError):
+            pass
+    old_pks = set(old.get("pks", []))
+    sf.parent.mkdir(parents=True, exist_ok=True)
+    sf.write_text(_json.dumps({"user": username, "count": len(pks), "pks": sorted(pks)}, indent=2))
+    persist_session(cl)
+    if not old_pks:
+        ok(f"Baseline saved — {len(pks)} followers. Run again later to see who unfollowed.")
+        return
+    lost = sorted(old_pks - pks)
+    gained = sorted(pks - old_pks)
+    if want_json(as_json):
+        dump_json({"followers": len(pks), "lost": lost, "gained": gained})
+        return
+    ok(f"{len(pks)} followers — {len(lost)} lost, {len(gained)} gained since last snapshot")
+    for pk in lost[:50]:
+        try:
+            u = cl.user_info(pk)
+            console.print(f"  [red]- @{u.username}[/red]")
+        except Exception:
+            console.print(f"  [red]- pk {pk}[/red]")
+    for pk in gained[:50]:
+        try:
+            u = cl.user_info(pk)
+            console.print(f"  [green]+ @{u.username}[/green]")
+        except Exception:
+            console.print(f"  [green]+ pk {pk}[/green]")

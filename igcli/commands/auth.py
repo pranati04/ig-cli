@@ -269,7 +269,7 @@ def login(
             err(f"Sessionid login failed: {e}")
             raise typer.Exit(1)
         save_session(cl)
-        ok(f"Logged in as @{cl.username} via sessionid — session saved to {SESSION_FILE}")
+        ok(f"Logged in as @{cl.username} via sessionid — session saved to {SESSION_FILE()}")
         return
 
     if app_version:
@@ -335,14 +335,14 @@ def login(
     save_session(cl)
     user = cl.user_info(cl.user_id)
     persist_session(cl)
-    ok(f"Logged in as @{user.username} ({user.full_name}) — session saved to {SESSION_FILE}")
+    ok(f"Logged in as @{user.username} ({user.full_name}) — session saved to {SESSION_FILE()}")
 
 
 @app.command()
 def logout():
     """Remove the saved session."""
     removed = False
-    for f in (SESSION_FILE, META_FILE):
+    for f in (SESSION_FILE(), META_FILE()):
         if f.exists():
             f.unlink()
             removed = True
@@ -367,6 +367,6 @@ def status(as_json: bool = typer.Option(False, "--json", help="Raw JSON output")
     console.print(f"  user id : {info.pk}")
     console.print(f"  email   : {info.email or '-'}")
     console.print(f"  phone   : {info.phone_number or '-'}")
-    console.print(f"  session : {SESSION_FILE}")
+    console.print(f"  session : {SESSION_FILE()}")
     if meta.get("username") and meta["username"] != info.username:
         warn(f"Saved username was @{meta['username']}")

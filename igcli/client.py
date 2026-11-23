@@ -32,8 +32,19 @@ logging.getLogger("instagrapi").setLevel(logging.CRITICAL)
 logging.getLogger("private_request").setLevel(logging.CRITICAL)
 
 CONFIG_DIR = Path(os.environ.get("IGCLI_HOME", "~/.config/igcli")).expanduser()
-SESSION_FILE = CONFIG_DIR / "session.json"
-META_FILE = CONFIG_DIR / "meta.json"
+
+
+def _suffix() -> str:
+    p = os.environ.get("IGCLI_PROFILE", "").strip()
+    return f"_{p}" if p else ""
+
+
+def SESSION_FILE() -> Path:
+    return CONFIG_DIR / f"session{_suffix()}.json"
+
+
+def META_FILE() -> Path:
+    return CONFIG_DIR / f"meta{_suffix()}.json"
 
 
 class IgClient(Client):
@@ -49,25 +60,25 @@ class IgClient(Client):
 def save_session(cl: IgClient) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(CONFIG_DIR, 0o700)
-    cl.dump_settings(SESSION_FILE)
-    os.chmod(SESSION_FILE, 0o600)
+    cl.dump_settings(SESSION_FILE())
+    os.chmod(SESSION_FILE(), 0o600)
     meta = {"username": cl.username, "user_id": cl.user_id}
-    META_FILE.write_text(json.dumps(meta, indent=2))
+    META_FILE().write_text(json.dumps(meta, indent=2))
 
 
 def session_meta() -> dict:
-    if META_FILE.exists():
-        return json.loads(META_FILE.read_text())
+    if META_FILE().exists():
+        return json.loads(META_FILE().read_text())
     return {}
 
 
 def get_client() -> IgClient:
     """Return a client with the saved session restored. Aborts if not logged in."""
-    if not SESSION_FILE.exists():
+    if not SESSION_FILE().exists():
         err("Not logged in. Run `ig auth login` first.")
         raise typer.Exit(1)
     cl = IgClient()
-    cl.load_settings(SESSION_FILE)
+    cl.load_settings(SESSION_FILE())
     if not cl.authorization_data.get("sessionid"):
         err("Saved session is incomplete. Run `ig auth login` again.")
         raise typer.Exit(1)
@@ -77,8 +88,8 @@ def get_client() -> IgClient:
 def persist_session(cl: IgClient) -> None:
     """Refresh the stored session (rotated cookies etc.) after a command."""
     try:
-        cl.dump_settings(SESSION_FILE)
-        os.chmod(SESSION_FILE, 0o600)
+        cl.dump_settings(SESSION_FILE())
+        os.chmod(SESSION_FILE(), 0o600)
     except OSError:
         pass
 

@@ -82,10 +82,18 @@ def main(
     full_mode: bool = typer.Option(
         False, "--full", envvar="IGCLI_FULL", help="Full instagrapi model dumps"
     ),
+    profile: str = typer.Option(
+        "", "--profile", "-P", envvar="IGCLI_PROFILE",
+        help="Account profile name — separate session per profile (multi-account)",
+    ),
 ):
     if version:
         typer.echo(__version__)
         raise typer.Exit()
+    if profile:
+        import os
+
+        os.environ["IGCLI_PROFILE"] = profile
     if json_mode or full_mode:
         set_json_mode(json_mode, full_mode)
 

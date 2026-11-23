@@ -416,3 +416,114 @@ def watch(
         if not poll:
             return
         time.sleep(poll)
+
+
+@app.command()
+@friendly_errors
+def auto(
+    on: List[str] = typer.Option(
+        [], "--on", "-k", help="Rule 'trigger=reply' (repeatable; first match wins)"
+    ),
+    fallback: Optional[str] = typer.Option(
+        None, "--fallback", "-m", help="Reply when no --on trigger matches ({user}/{name} work)"
+    ),
+    threads: int = typer.Option(20, "--threads", help="How many recent threads to check"),
+    poll: int = typer.Option(0, "--poll", help="Re-check every N seconds (0 = run once)"),
+    log: Path = typer.Option(
+        CONFIG_DIR / "dm_auto_state.json", "--log", help="Per-thread last-replied state"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be sent"),
+):
+    """Auto-reply to incoming DMs (ManyChat-style keyword autoresponder).
+
+    Replies ONCE per thread per new inbound message; state persists in the
+    log so reruns only handle genuinely new messages. Use --poll to keep it
+    running. {user}/{name} are substituted in replies.
+    """
+    import json as _json
+
+    rules = []
+    for r in on:
+        if "=" not in r:
+            err(f"Bad --on rule '{r}' — use 'trigger=reply text'")
+            raise typer.Exit(1)
+        k, v = r.split("=", 1)
+        rules.append((k.casefold(), v))
+    if not rules and not fallback:
+        err("Nothing to reply with — pass --on 'trigger=reply' and/or --fallback 'msg'")
+        raise typer.Exit(1)
+    for t in [fallback or "", *(v for _, v in rules)]:
+        try:
+            t.format(user="u", name="n")
+        except (KeyError, IndexError) as e:
+            err(f"Bad template placeholder {e} — only {{user}} and {{name}} are supported.")
+            raise typer.Exit(1)
+
+    state = {}
+    if log.exists():
+        try:
+            state = _json.loads(log.read_text())
+        except (ValueError, OSError):
+            pass
+
+    cl = get_client()
+    me = str(cl.user_id)
+
+    def pick_reply(body: str):
+        b = body.casefold()
+        for k, v in rules:
+            if k in b:
+                return v
+        return fallback
+
+    passes = 0
+    while True:
+        passes += 1
+        try:
+            thrs = cl.direct_threads(amount=threads)
+        except ClientError as e:
+            err(f"Could not fetch threads: {e}")
+            raise typer.Exit(1)
+        new_msgs = []
+        for t in thrs:
+            items = getattr(t, "items", None) or []
+            if not items:
+                continue
+            last = items[0]
+            if str(getattr(last, "user_id", "")) == me:
+                continue
+            tid = str(t.id)
+            if state.get(tid) == str(last.id):
+                continue
+            new_msgs.append((t, last))
+        if not new_msgs:
+            info(f"[pass {passes}] no new inbound messages.")
+        for t, last in new_msgs:
+            body = getattr(last, "text", "") or ""
+            reply = pick_reply(body)
+            tid = str(t.id)
+            if dry_run:
+                who = getattr(t, "users", [None])[0]
+                uname = getattr(who, "username", "?") if who else "?"
+                console.print(f"  @{uname}: '{body[:50]}' → '{(reply or '<no match — skipped>')[:50]}'")
+                continue
+            if reply:
+                try:
+                    cl.direct_send(reply, thread_ids=[int(t.id)])
+                    ok(f"replied in thread {tid}")
+                except (FeedbackRequired, RateLimitError):
+                    err("Action-blocked — stopping.")
+                    persist_session(cl)
+                    raise typer.Exit(1)
+                except ClientError as e:
+                    warn(f"thread {tid} reply failed: {e}")
+                    continue
+            state[tid] = str(last.id)
+            try:
+                log.write_text(_json.dumps(state, indent=2))
+            except OSError:
+                pass
+        persist_session(cl)
+        if dry_run or not poll:
+            return
+        time.sleep(poll)

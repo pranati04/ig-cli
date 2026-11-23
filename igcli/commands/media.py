@@ -108,6 +108,49 @@ def list_comments(
         console.print(f"{c.pk}  @{c.user.username}: {c.text}  (❤ {c.like_count})")
 
 
+@app.command(name="comment-pin")
+@friendly_errors
+def comment_pin(ref: str = typer.Argument(...), comment_pk: int = typer.Argument(...)):
+    """Pin a comment on one of your posts (find pks via `media comments`)."""
+    cl = get_client()
+    cl.comment_pin(resolve_media_id(cl, ref), comment_pk)
+    persist_session(cl)
+    ok(f"Pinned comment {comment_pk}")
+
+
+@app.command(name="comment-unpin")
+@friendly_errors
+def comment_unpin(ref: str = typer.Argument(...), comment_pk: int = typer.Argument(...)):
+    """Unpin a comment."""
+    cl = get_client()
+    cl.comment_unpin(resolve_media_id(cl, ref), comment_pk)
+    persist_session(cl)
+    ok(f"Unpinned comment {comment_pk}")
+
+
+@app.command(name="comment-delete")
+@friendly_errors
+def comment_delete(
+    ref: str = typer.Argument(...),
+    comment_pks: List[int] = typer.Argument(..., help="Comment pk(s) to delete"),
+):
+    """Delete comments from one of your posts."""
+    cl = get_client()
+    cl.comment_bulk_delete(resolve_media_id(cl, ref), comment_pks)
+    persist_session(cl)
+    ok(f"Deleted {len(comment_pks)} comment(s)")
+
+
+@app.command(name="comment-like")
+@friendly_errors
+def comment_like(comment_pk: int = typer.Argument(...)):
+    """Like a comment (get pks via `media comments`)."""
+    cl = get_client()
+    cl.comment_like(comment_pk)
+    persist_session(cl)
+    ok(f"Liked comment {comment_pk}")
+
+
 @app.command()
 @friendly_errors
 def likers(ref: str = typer.Argument(...), as_json: bool = JsonOpt):
