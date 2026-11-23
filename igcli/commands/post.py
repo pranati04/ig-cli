@@ -240,3 +240,21 @@ def batch(
         if i < len(items) - 1 and delay:
             time.sleep(delay)
     ok("Batch complete.")
+
+
+@app.command()
+@friendly_errors
+def note(
+    text: str = typer.Argument(..., help="Note text (shows above DM inbox)"),
+    close_friends: bool = typer.Option(
+        False, "--close-friends", "-c", help="Audience: close friends (default: mutual followers)"
+    ),
+):
+    """Post an Instagram Note (the thought bubble over the DM inbox)."""
+    from instagrapi.mixins.note import NoteAudience
+
+    cl = get_client()
+    aud = NoteAudience.CLOSE_FRIENDS if close_friends else NoteAudience.MUTUAL_FOLLOWERS
+    n = cl.create_note(text, audience=aud)
+    persist_session(cl)
+    ok(f"Note posted: \"{getattr(n, 'text', text)}\" (audience: {'close friends' if close_friends else 'mutual followers'})")

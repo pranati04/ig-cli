@@ -296,7 +296,9 @@ def blast(
 @friendly_errors
 def watch(
     ref: str = typer.Argument(..., help="Your post: URL, shortcode or pk"),
-    trigger: str = typer.Option(..., "--trigger", "-k", help="Word/phrase the comment must contain"),
+    trigger: List[str] = typer.Option(
+        ..., "--trigger", "-k", help="Trigger word(s) — repeatable, matches ANY"
+    ),
     text: str = typer.Option(
         ..., "--message", "-m", help="DM to send. {user} and {name} are substituted."
     ),
@@ -348,10 +350,11 @@ def watch(
     log_key = str(media_pk)
     already = set(sent_log.get(log_key, []))
     me = str(cl.user_id)
-    trig = trigger.casefold()
+    trigs = [t.casefold() for t in trigger]
 
     def matches(body: str) -> bool:
-        return body.strip().casefold() == trig if exact else trig in body.casefold()
+        b = body.strip().casefold()
+        return b in trigs if exact else any(t in b for t in trigs)
 
     def once() -> int:
         comments = cl.media_comments(str(media_pk), amount=scan)
@@ -369,14 +372,16 @@ def watch(
     round_n = 0
     while True:
         round_n += 1
-        hits = [(u, c) for (u, c) in once() if str(u.pk) not in already][:limit]
-        if not hits:
-            info(f"[pass {round_n}] no new commenters matching '{trigger}'.")
-        elif dry_run:
-            ok(f"{len(hits)} matched commenter(s) for '{trigger}':")
-            for u, c in hits:
-                console.print(f"  @{u.username} — {(c.text or '')[:60]}")
+        all_hits = once()
+        hits = [(u, c) for (u, c) in all_hits if str(u.pk) not in already][:limit]
+        if dry_run:
+            ok(f"{len(all_hits)} matched commenter(s) for {trigger}:")
+            for u, c in all_hits:
+                tag = " [dim](already sent)[/dim]" if str(u.pk) in already else ""
+                console.print(f"  @{u.username}{tag} — {(c.text or '')[:60]}")
             return
+        if not hits:
+            info(f"[pass {round_n}] no new commenters matching {trigger}.")
         else:
             sent = 0
             for i, (u, c) in enumerate(hits):

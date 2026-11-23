@@ -8,7 +8,7 @@ from typing import List, Optional
 import typer
 
 from ..client import friendly_errors, get_client, persist_session
-from ..output import console, ok, print_or_json, slim_story, slim_user, story_table, want_json
+from ..output import console, err, ok, print_or_json, slim_story, slim_user, story_table, want_json
 from ..util import resolve_user_id
 
 app = typer.Typer(help="Stories: tray, view, download, viewers, delete.", no_args_is_help=True)
@@ -162,11 +162,23 @@ def share(
             err(f"No active stories for {target}")
             raise typer.Exit(1)
         pks = [str(s.pk) for s in (stories if all_stories else stories[:1])]
-    uids = [resolve_user_id(cl, u) for u in to]
-    for p in pks:
-        cl.direct_story_share(str(p), user_ids=uids)
+    uids = [(u, resolve_user_id(cl, u)) for u in to]
+    sent, failed = 0, 0
+    for name, uid in uids:
+        for p in pks:
+            try:
+                cl.direct_story_share(str(p), user_ids=[uid])
+                sent += 1
+            except Exception as e:
+                failed += 1
+                err(f"@{name}: {str(e)[:120]}")
     persist_session(cl)
-    ok(f"Shared {len(pks)} story(ies) with {', '.join(to)}")
+    if sent:
+        ok(f"Shared {len(pks)} story(ies) — {sent} sent, {failed} failed.")
+        console.print("[dim]If a share failed: the story may not be reshareable, or that account may not accept DMs from you.[/dim]")
+    else:
+        err("All shares failed — story may not be reshareable, or recipients may not accept DMs from you.")
+        raise typer.Exit(1)
 
 
 @app.command()
