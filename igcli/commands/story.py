@@ -146,6 +146,31 @@ def unlike(
 
 @app.command()
 @friendly_errors
+def share(
+    target: str = typer.Argument(..., help="Username whose story to share (or story pk with --pk)"),
+    to: List[str] = typer.Option(..., "--to", "-t", help="Username(s) to share with via DM"),
+    pk: bool = typer.Option(False, "--pk", help="Treat target as a story pk"),
+    all_stories: bool = typer.Option(False, "--all", help="Share all their active stories (default: latest)"),
+):
+    """Share a story via DM — `ig story share <user> --to friend`."""
+    cl = get_client()
+    if pk or target.isdigit():
+        pks = [target]
+    else:
+        stories = cl.user_stories(resolve_user_id(cl, target))
+        if not stories:
+            err(f"No active stories for {target}")
+            raise typer.Exit(1)
+        pks = [str(s.pk) for s in (stories if all_stories else stories[:1])]
+    uids = [resolve_user_id(cl, u) for u in to]
+    for p in pks:
+        cl.direct_story_share(str(p), user_ids=uids)
+    persist_session(cl)
+    ok(f"Shared {len(pks)} story(ies) with {', '.join(to)}")
+
+
+@app.command()
+@friendly_errors
 def delete(story_pk: int = typer.Argument(...), yes: bool = typer.Option(False, "--yes", "-y")):
     """Delete one of your stories."""
     if not yes and not typer.confirm(f"Delete story {story_pk}?"):

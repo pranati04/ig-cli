@@ -307,6 +307,12 @@ def watch(
     jitter: int = typer.Option(30, "--jitter", help="Random extra seconds"),
     poll: int = typer.Option(0, "--poll", help="Re-scan every N seconds (0 = run once)"),
     resend: bool = typer.Option(False, "--resend", help="Ignore the sent log"),
+    reply: Optional[str] = typer.Option(
+        None,
+        "--reply",
+        "-r",
+        help="Also reply to their comment, e.g. 'Check your DMs {user}! 📩' ({user}/{name} work)",
+    ),
     log: Path = typer.Option(
         CONFIG_DIR / "dm_watch_sent.json", "--log", help="Per-post sent log"
     ),
@@ -328,11 +334,14 @@ def watch(
             sent_log = _json.loads(log.read_text())
         except (ValueError, OSError):
             pass
-    try:
-        text.format(user="u", name="n")
-    except (KeyError, IndexError) as e:
-        err(f"Bad template placeholder {e} — only {{user}} and {{name}} are supported.")
-        raise typer.Exit(1)
+    for t in (text, reply):
+        if t is None:
+            continue
+        try:
+            t.format(user="u", name="n")
+        except (KeyError, IndexError) as e:
+            err(f"Bad template placeholder {e} — only {{user}} and {{name}} are supported.")
+            raise typer.Exit(1)
 
     cl = get_client()
     media_pk = resolve_media_pk(cl, ref)
@@ -354,23 +363,23 @@ def watch(
                 continue
             seen.add(str(u.pk))
             if matches(c.text or ""):
-                hits.append(u)
+                hits.append((u, c))
         return hits
 
     round_n = 0
     while True:
         round_n += 1
-        hits = [u for u in once() if str(u.pk) not in already][:limit]
+        hits = [(u, c) for (u, c) in once() if str(u.pk) not in already][:limit]
         if not hits:
             info(f"[pass {round_n}] no new commenters matching '{trigger}'.")
         elif dry_run:
             ok(f"{len(hits)} matched commenter(s) for '{trigger}':")
-            for u in hits:
-                console.print(f"  @{u.username}")
+            for u, c in hits:
+                console.print(f"  @{u.username} — {(c.text or '')[:60]}")
             return
         else:
             sent = 0
-            for i, u in enumerate(hits):
+            for i, (u, c) in enumerate(hits):
                 try:
                     rendered = text.format(user=u.username, name=u.full_name or u.username)
                     cl.direct_send(rendered, user_ids=[int(u.pk)])
@@ -380,6 +389,13 @@ def watch(
                     log.parent.mkdir(parents=True, exist_ok=True)
                     log.write_text(_json.dumps(sent_log, indent=2))
                     ok(f"[{i + 1}/{len(hits)}] DM sent to @{u.username}")
+                    if reply:
+                        try:
+                            rtext = reply.format(user=u.username, name=u.full_name or u.username)
+                            cl.media_comment(str(media_pk), rtext, replied_to_comment_id=int(c.pk))
+                            ok(f"  ↳ replied to @{u.username}'s comment")
+                        except ClientError as e:
+                            warn(f"  ↳ comment reply failed: {e}")
                 except (FeedbackRequired, RateLimitError):
                     err("Action-blocked mid-run — stopping. Wait before resuming.")
                     persist_session(cl)

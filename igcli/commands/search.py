@@ -14,6 +14,7 @@ from ..output import (
     slim_media,
     slim_user,
     user_table,
+    warn,
 )
 
 app = typer.Typer(help="Search users, hashtags, places and posts.", no_args_is_help=True)
@@ -101,14 +102,18 @@ def reels(
     count: int = typer.Option(12, "--count", "-n"),
     as_json: bool = JsonOpt,
 ):
-    """Search reels by keyword."""
+    """Search reels by keyword. Falls back to recommended reels — IG's
+    reel-search endpoint is currently degraded upstream."""
     cl = get_client()
     data = cl.fbsearch_reels_v2(query)
-    persist_session(cl)
     from .feed import _extract_medias
 
-    medias = _extract_medias(data)[:count]
-    print_or_json(as_json, medias, media_table, slim=slim_media)
+    medias = _extract_medias(data)
+    if not medias:
+        warn("Reel keyword search returned nothing (endpoint degraded) — showing recommended reels instead.")
+        medias = cl.explore_reels(amount=count)
+    persist_session(cl)
+    print_or_json(as_json, medias[:count], media_table, slim=slim_media)
 
 
 @app.command()
