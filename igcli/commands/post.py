@@ -91,6 +91,16 @@ def _story_extras(cl, mentions, link, hashtag, location=None, poll=None):
     return kwargs
 
 
+def _music_track(cl, query: str):
+    tracks = cl.search_music(query)
+    if not tracks:
+        err(f"No music found for '{query}'")
+        raise typer.Exit(1)
+    tr = tracks[0]
+    console.print(f"[dim]music: {getattr(tr, 'title', '?')} — {getattr(tr, 'display_artist', '?')}[/dim]")
+    return tr
+
+
 @app.command()
 @friendly_errors
 def photo(
@@ -100,11 +110,21 @@ def photo(
     tag: List[str] = TagOpt,
     location: Optional[str] = LocationOpt,
     at: Optional[str] = AtOpt,
+    music: Optional[str] = typer.Option(None, "--music", help="Attach a song (music photo post)"),
 ):
-    """Post a photo to your feed."""
+    """Post a photo to your feed. --music makes it a music-photo post."""
     cl = get_client()
     kw = _common(cl, caption, caption_file, tag, location, at)
-    media = cl.photo_upload(path, **kw)
+    if music:
+        tr = _music_track(cl, music)
+        kw.pop("usertags", None)
+        media = cl.photo_upload_with_music(
+            path, read_caption(caption, caption_file), track=tr,
+            usertags=kw.get("usertags", []), location=kw.get("location"),
+            schedule_at=kw.get("schedule_at"),
+        )
+    else:
+        media = cl.photo_upload(path, **kw)
     persist_session(cl)
     ok(f"Photo posted: https://instagram.com/p/{media.code}/ (pk {media.pk})")
 
@@ -174,11 +194,19 @@ def album(
     tag: List[str] = TagOpt,
     location: Optional[str] = LocationOpt,
     at: Optional[str] = AtOpt,
+    music: Optional[str] = typer.Option(None, "--music", help="Attach a song (music carousel)"),
 ):
-    """Post a carousel album."""
+    """Post a carousel album. --music attaches a song to the album."""
     cl = get_client()
     kw = _common(cl, caption, caption_file, tag, location, at)
-    media = cl.album_upload(paths, **kw)
+    if music:
+        tr = _music_track(cl, music)
+        media = cl.album_upload_with_music(
+            paths, read_caption(caption, caption_file), track=tr,
+            location=kw.get("location"), schedule_at=kw.get("schedule_at"),
+        )
+    else:
+        media = cl.album_upload(paths, **kw)
     persist_session(cl)
     ok(f"Album posted: https://instagram.com/p/{media.code}/ (pk {media.pk})")
 
@@ -193,18 +221,26 @@ def story(
     hashtag: Optional[str] = typer.Option(None, "--hashtag", help="Add a hashtag sticker"),
     location: Optional[str] = typer.Option(None, "--location", "-l", help="Place name or 'lat,lng' sticker"),
     poll: Optional[str] = typer.Option(None, "--poll", help="Poll sticker: 'Question|Opt A|Opt B'"),
+    music: Optional[str] = typer.Option(None, "--music", help="Song to play over the story"),
+    duration: float = typer.Option(15.0, "--duration", help="Photo-story seconds (only with --music)"),
 ):
     """Post a story (auto-detects photo vs video).
 
     Stickers: --mention @user, --link URL, --hashtag tag, --location place,
-    --poll 'Q|A|B'. Stack them as needed.
+    --poll 'Q|A|B', --music 'song name'. Stack them as needed.
     """
     cl = get_client()
     kw = {
         "caption": read_caption(caption, None),
         **_story_extras(cl, mention, link, hashtag, location, poll),
     }
-    if is_video(path):
+    if music:
+        tr = _music_track(cl, music)
+        if is_video(path):
+            s = cl.video_upload_to_story_with_music(path, track=tr, **kw)
+        else:
+            s = cl.photo_upload_to_story_with_music(path, track=tr, duration=duration, **kw)
+    elif is_video(path):
         s = cl.video_upload_to_story(path, **kw)
     else:
         s = cl.photo_upload_to_story(path, **kw)
