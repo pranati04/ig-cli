@@ -1,0 +1,127 @@
+"""`ig search` — find users, hashtags, places, media."""
+
+from __future__ import annotations
+
+import typer
+
+from ..client import friendly_errors, get_client, persist_session
+from ..output import (
+    want_json,
+    console,
+    dump_json,
+    media_table,
+    print_or_json,
+    slim_media,
+    slim_user,
+    user_table,
+)
+
+app = typer.Typer(help="Search users, hashtags, places and posts.", no_args_is_help=True)
+
+JsonOpt = typer.Option(False, "--json", help="Raw JSON output")
+
+
+@app.command()
+@friendly_errors
+def users(query: str = typer.Argument(...), as_json: bool = JsonOpt):
+    """Search users."""
+    cl = get_client()
+    result = cl.search_users(query)
+    persist_session(cl)
+    print_or_json(as_json, result, user_table, slim=slim_user)
+
+
+@app.command()
+@friendly_errors
+def hashtags(query: str = typer.Argument(...), as_json: bool = JsonOpt):
+    """Search hashtags."""
+    cl = get_client()
+    result = cl.search_hashtags(query)
+    persist_session(cl)
+    if want_json(as_json):
+        dump_json(result)
+        return
+    for h in result:
+        console.print(f"#{h.name}  ({h.media_count} posts)")
+
+
+@app.command()
+@friendly_errors
+def top(query: str = typer.Argument(...), as_json: bool = JsonOpt):
+    """Blended top search results."""
+    cl = get_client()
+    result = cl.top_search(query)
+    persist_session(cl)
+    if want_json(as_json):
+        dump_json(result)
+        return
+    console.print(result)
+
+
+@app.command()
+@friendly_errors
+def places(
+    query: str = typer.Argument(..., help="Place name"),
+    as_json: bool = JsonOpt,
+):
+    """Search locations."""
+    cl = get_client()
+    result = cl.location_search_name(query)
+    persist_session(cl)
+    if want_json(as_json):
+        dump_json(result)
+        return
+    for loc in result:
+        console.print(f"{loc.pk}  {loc.name}  {loc.city or ''}  ({loc.lat},{loc.lng})")
+
+
+@app.command()
+@friendly_errors
+def hashtag(
+    name: str = typer.Argument(..., help="Hashtag without #"),
+    recent: bool = typer.Option(False, "--recent", help="Recent instead of top posts"),
+    count: int = typer.Option(18, "--count", "-n"),
+    as_json: bool = JsonOpt,
+):
+    """Browse posts under a hashtag."""
+    cl = get_client()
+    name = name.lstrip("#")
+    if recent:
+        medias = cl.hashtag_medias_recent(name, amount=count)
+    else:
+        medias = cl.hashtag_medias_top(name, amount=count)
+    persist_session(cl)
+    print_or_json(as_json, medias, media_table, slim=slim_media)
+
+
+@app.command()
+@friendly_errors
+def reels(
+    query: str = typer.Argument(...),
+    count: int = typer.Option(12, "--count", "-n"),
+    as_json: bool = JsonOpt,
+):
+    """Search reels by keyword."""
+    cl = get_client()
+    data = cl.fbsearch_reels_v2(query)
+    persist_session(cl)
+    from .feed import _extract_medias
+
+    medias = _extract_medias(data)[:count]
+    print_or_json(as_json, medias, media_table, slim=slim_media)
+
+
+@app.command()
+@friendly_errors
+def tag(
+    name: str = typer.Argument(..., help="Hashtag without #"),
+    as_json: bool = JsonOpt,
+):
+    """Hashtag stats."""
+    cl = get_client()
+    h = cl.hashtag_info_v1(name.lstrip("#"))
+    persist_session(cl)
+    if want_json(as_json):
+        dump_json(h)
+        return
+    console.print(f"#{h.name} — {h.media_count} posts")

@@ -1,0 +1,242 @@
+"""`ig post` — publishing and automation."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import List, Optional
+
+import typer
+from instagrapi.types import StoryHashtag, StoryLink, StoryMention
+
+from ..client import friendly_errors, get_client, persist_session
+from ..output import console, err, info, ok, warn
+from ..util import (
+    is_video,
+    parse_datetime,
+    parse_usertags,
+    read_caption,
+    resolve_location,
+    resolve_user_id,
+)
+from instagrapi.types import UserShort
+
+app = typer.Typer(help="Publish photos, videos, reels, albums and stories.", no_args_is_help=True)
+
+CaptionOpt = typer.Option("", "--caption", "-c", help="Caption text ('-' reads stdin)")
+CaptionFileOpt = typer.Option(None, "--caption-file", exists=True, help="Read caption from a file")
+TagOpt = typer.Option([], "--tag", help="Tag a user: `--tag name` or `--tag name:x,y` (repeatable)")
+LocationOpt = typer.Option(None, "--location", "-l", help="Place name or 'lat,lng'")
+AtOpt = typer.Option(None, "--at", help="Schedule: 'YYYY-MM-DD HH:MM' or unix timestamp")
+
+
+def _common(cl, caption, caption_file, tags, location, at):
+    kwargs = {"caption": read_caption(caption, caption_file)}
+    if tags:
+        kwargs["usertags"] = parse_usertags(cl, tags)
+    if location:
+        kwargs["location"] = resolve_location(cl, location)
+    if at:
+        kwargs["schedule_at"] = parse_datetime(at)
+    return kwargs
+
+
+def _story_extras(cl, mentions, link, hashtag):
+    kwargs = {}
+    if mentions:
+        kwargs["mentions"] = [
+            StoryMention(
+                user=UserShort(pk=resolve_user_id(cl, m)),
+                x=0.5, y=0.5, width=0.6, height=0.12,
+            )
+            for m in mentions
+        ]
+    if link:
+        kwargs["links"] = [
+            StoryLink(webUri=link, x=0.5, y=0.5, width=0.8, height=0.15)
+        ]
+    if hashtag:
+        kwargs["hashtags"] = [
+            StoryHashtag(
+                hashtag=cl.hashtag_info_v1(hashtag.lstrip("#")),
+                x=0.5, y=0.5, width=0.5, height=0.22,
+            )
+        ]
+    return kwargs
+
+
+@app.command()
+@friendly_errors
+def photo(
+    path: Path = typer.Argument(..., exists=True, help="Image file"),
+    caption: str = CaptionOpt,
+    caption_file: Optional[Path] = CaptionFileOpt,
+    tag: List[str] = TagOpt,
+    location: Optional[str] = LocationOpt,
+    at: Optional[str] = AtOpt,
+):
+    """Post a photo to your feed."""
+    cl = get_client()
+    kw = _common(cl, caption, caption_file, tag, location, at)
+    media = cl.photo_upload(path, **kw)
+    persist_session(cl)
+    ok(f"Photo posted: https://instagram.com/p/{media.code}/ (pk {media.pk})")
+
+
+@app.command()
+@friendly_errors
+def video(
+    path: Path = typer.Argument(..., exists=True, help="Video file"),
+    caption: str = CaptionOpt,
+    caption_file: Optional[Path] = CaptionFileOpt,
+    thumbnail: Optional[Path] = typer.Option(None, "--thumbnail", exists=True),
+    tag: List[str] = TagOpt,
+    location: Optional[str] = LocationOpt,
+    at: Optional[str] = AtOpt,
+):
+    """Post a video to your feed."""
+    cl = get_client()
+    kw = _common(cl, caption, caption_file, tag, location, at)
+    if thumbnail:
+        kw["thumbnail"] = thumbnail
+    media = cl.video_upload(path, **kw)
+    persist_session(cl)
+    ok(f"Video posted: https://instagram.com/p/{media.code}/ (pk {media.pk})")
+
+
+@app.command()
+@friendly_errors
+def reel(
+    path: Path = typer.Argument(..., exists=True, help="Video file (9:16 works best)"),
+    caption: str = CaptionOpt,
+    caption_file: Optional[Path] = CaptionFileOpt,
+    thumbnail: Optional[Path] = typer.Option(None, "--thumbnail", exists=True),
+    tag: List[str] = TagOpt,
+    location: Optional[str] = LocationOpt,
+):
+    """Post a reel."""
+    cl = get_client()
+    kw = _common(cl, caption, caption_file, tag, location, None)
+    if thumbnail:
+        kw["thumbnail"] = thumbnail
+    media = cl.clip_upload(path, **kw)
+    persist_session(cl)
+    ok(f"Reel posted: https://instagram.com/reel/{media.code}/ (pk {media.pk})")
+
+
+@app.command()
+@friendly_errors
+def album(
+    paths: List[Path] = typer.Argument(..., exists=True, help="2+ image/video files"),
+    caption: str = CaptionOpt,
+    caption_file: Optional[Path] = CaptionFileOpt,
+    tag: List[str] = TagOpt,
+    location: Optional[str] = LocationOpt,
+    at: Optional[str] = AtOpt,
+):
+    """Post a carousel album."""
+    cl = get_client()
+    kw = _common(cl, caption, caption_file, tag, location, at)
+    media = cl.album_upload(paths, **kw)
+    persist_session(cl)
+    ok(f"Album posted: https://instagram.com/p/{media.code}/ (pk {media.pk})")
+
+
+@app.command()
+@friendly_errors
+def story(
+    path: Path = typer.Argument(..., exists=True, help="Image or video file"),
+    caption: str = CaptionOpt,
+    mention: List[str] = typer.Option([], "--mention", "-m", help="Mention a user (repeatable)"),
+    link: Optional[str] = typer.Option(None, "--link", help="Add a link sticker URL"),
+    hashtag: Optional[str] = typer.Option(None, "--hashtag", help="Add a hashtag sticker"),
+):
+    """Post a story (auto-detects photo vs video)."""
+    cl = get_client()
+    kw = {"caption": read_caption(caption, None), **_story_extras(cl, mention, link, hashtag)}
+    if is_video(path):
+        s = cl.video_upload_to_story(path, **kw)
+    else:
+        s = cl.photo_upload_to_story(path, **kw)
+    persist_session(cl)
+    ok(f"Story posted (pk {s.pk})")
+
+
+@app.command()
+@friendly_errors
+def batch(
+    manifest: Path = typer.Argument(..., exists=True, help="JSON manifest file"),
+    delay: int = typer.Option(5, "--delay", help="Seconds to wait between items"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Validate manifest only"),
+):
+    """Post many items from a JSON manifest.
+
+    Manifest = a list of items like:
+      {"type": "photo", "path": "a.jpg", "caption": "hi", "at": "2026-12-01 09:00"}
+      {"type": "album", "paths": ["a.jpg", "b.mp4"], "caption": "..."}
+      {"type": "story", "path": "s.mp4", "mention": ["friend"]}
+    Types: photo, video, reel, album, story.
+    """
+    items = json.loads(manifest.read_text())
+    if not isinstance(items, list):
+        err("Manifest must be a JSON list.")
+        raise typer.Exit(1)
+
+    base = manifest.parent
+    valid_types = {"photo", "video", "reel", "album", "story"}
+    for i, item in enumerate(items):
+        t = item.get("type")
+        if t not in valid_types:
+            err(f"Item {i}: unknown type {t!r} (expected one of {sorted(valid_types)})")
+            raise typer.Exit(1)
+        paths = item.get("paths") or [item.get("path")]
+        if not all(paths):
+            err(f"Item {i}: missing 'path'/'paths'.")
+            raise typer.Exit(1)
+        for p in paths:
+            if not (base / p).exists():
+                err(f"Item {i}: file not found: {base / p}")
+                raise typer.Exit(1)
+
+    if dry_run:
+        ok(f"Manifest OK — {len(items)} item(s).")
+        for i, item in enumerate(items):
+            console.print(f"  {i}: {item['type']} {item.get('path') or item.get('paths')}")
+        return
+
+    cl = get_client()
+    for i, item in enumerate(items):
+        t = item["type"]
+        cap = item.get("caption", "")
+        tags = parse_usertags(cl, item.get("tags", []))
+        loc = resolve_location(cl, item["location"]) if item.get("location") else None
+        at = parse_datetime(item["at"]) if item.get("at") else None
+        info(f"[{i + 1}/{len(items)}] posting {t} …")
+        try:
+            if t == "photo":
+                m = cl.photo_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
+            elif t == "video":
+                m = cl.video_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
+            elif t == "reel":
+                m = cl.clip_upload(base / item["path"], cap, usertags=tags, location=loc)
+            elif t == "album":
+                m = cl.album_upload([base / p for p in item["paths"]], cap, usertags=tags, location=loc, schedule_at=at)
+            else:  # story
+                extras = _story_extras(cl, item.get("mention", []), item.get("link"), item.get("hashtag"))
+                if is_video(base / item["path"]):
+                    s = cl.video_upload_to_story(base / item["path"], cap, **extras)
+                else:
+                    s = cl.photo_upload_to_story(base / item["path"], cap, **extras)
+                ok(f"  story pk {s.pk}")
+                m = None
+            if m is not None:
+                ok(f"  https://instagram.com/p/{m.code}/ (pk {m.pk})")
+        except Exception as e:
+            err(f"  item {i} failed: {e}")
+            if not typer.confirm("Continue with remaining items?", default=True):
+                raise typer.Exit(1)
+        persist_session(cl)
+        if i < len(items) - 1 and delay:
+            time.sleep(delay)
+    ok("Batch complete.")

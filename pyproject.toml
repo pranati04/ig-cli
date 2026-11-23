@@ -1,0 +1,22 @@
+[project]
+name = "igcli"
+version = "0.1.0"
+description = "A command-line interface for Instagram"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "instagrapi>=2.1.0",
+    "typer>=0.12.0",
+    "rich>=13.0.0",
+    "pillow>=10.0.0",
+]
+
+[project.scripts]
+ig = "igcli.cli:app"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["igcli*"]

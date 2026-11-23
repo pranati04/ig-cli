@@ -1,0 +1,140 @@
+"""Shared helpers: ref resolution, option parsing."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+import typer
+from instagrapi.types import Usertag, UserShort
+
+from .client import IgClient, session_meta
+from .output import err
+
+
+def resolve_user_id(cl: IgClient, username: str) -> int:
+    """Accept @username, a user id, or an instagram.com profile URL."""
+    name = username.strip().lstrip("@")
+    m = re.search(r"instagram\.com/([A-Za-z0-9_.]+)", name)
+    if m:
+        name = m.group(1)
+    if name.isdigit():
+        return int(name)
+    return int(cl.user_id_from_username(name))
+
+
+def self_user_id(cl: IgClient) -> int:
+    uid = cl.user_id or session_meta().get("user_id")
+    if not uid:
+        err("Could not determine your user id.")
+        raise typer.Exit(1)
+    return int(uid)
+
+
+def resolve_media_pk(cl: IgClient, ref: str) -> str:
+    """Accept a media URL, shortcode, or numeric pk."""
+    ref = ref.strip()
+    if ref.isdigit():
+        return ref
+    if "instagram.com" in ref or "/" in ref:
+        return str(cl.media_pk_from_url(ref))
+    return str(cl.media_pk_from_code(ref))  # bare shortcode
+
+
+def resolve_media_id(cl: IgClient, ref: str) -> str:
+    return str(cl.media_id(resolve_media_pk(cl, ref)))
+
+
+def parse_usertags(cl: IgClient, tags: list[str]) -> list[Usertag]:
+    """`--tag user` or `--tag user:0.4,0.6` → Usertag list (x,y in 0..1)."""
+    usertags: list[Usertag] = []
+    for spec in tags:
+        name, x, y = spec, 0.5, 0.5
+        if ":" in spec:
+            name, pos = spec.rsplit(":", 1)
+            try:
+                x, y = (float(p) for p in pos.split(","))
+            except ValueError:
+                err(f"Invalid tag position in {spec!r}. Use `--tag user:x,y` (0..1).")
+                raise typer.Exit(1)
+        uid = resolve_user_id(cl, name)
+        usertags.append(Usertag(user=UserShort(pk=uid, username=name.lstrip("@")), x=x, y=y))
+    return usertags
+
+
+def resolve_location(cl: IgClient, name: str):
+    """'lat,lng' → nearest location, otherwise search a place name."""
+    if re.fullmatch(r"\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*", name):
+        lat, lng = (float(p) for p in name.split(","))
+        found = cl.location_search(lat, lng)
+    else:
+        found = cl.location_search_name(name)
+    if not found:
+        err(f"No location found for {name!r}.")
+        raise typer.Exit(1)
+    if len(found) > 1:
+        names = ", ".join(f"{l.name} ({l.city or '?'})" for l in found[:5])
+        info_msg = f"Multiple locations match; using {found[0].name}. Others: {names}"
+        from .output import warn
+
+        warn(info_msg)
+    return found[0]
+
+
+def read_caption(caption: str, caption_file: Optional[Path]) -> str:
+    if caption_file:
+        return caption_file.read_text().strip()
+    if caption == "-":  # read from stdin
+        return typer.get_text_stream("stdin").read().strip()
+    return caption or ""
+
+
+def parse_datetime(value: str) -> datetime:
+    """Accept 'YYYY-MM-DD HH:MM', 'YYYY-MM-DDTHH:MM', or a unix timestamp."""
+    value = value.strip()
+    if value.isdigit():
+        return datetime.fromtimestamp(int(value))
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+    err(f"Could not parse datetime {value!r}. Use 'YYYY-MM-DD HH:MM' or a unix timestamp.")
+    raise typer.Exit(1)
+
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
+VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm"}
+
+
+def is_video(path: Path) -> bool:
+    return path.suffix.lower() in VIDEO_EXTS
+
+
+def download_media(cl: IgClient, m, out: Path) -> list[Path]:
+    """Download a Media object (photo, video, reel or album) into `out`."""
+    out.mkdir(parents=True, exist_ok=True)
+    if m.media_type == 8:
+        return list(cl.album_download(m.pk, folder=out))
+    if m.product_type == "clips":
+        return [Path(cl.clip_download(m.pk, folder=out))]
+    if m.media_type == 2:
+        return [cl.video_download(int(m.pk), folder=out)]
+    return [cl.photo_download(m.pk, folder=out)]
+
+
+def media_urls(m) -> list[str]:
+    """Direct CDN URLs for a Media object (one per resource for albums)."""
+    urls = []
+    resources = getattr(m, "resources", None) or []
+    for r in resources:
+        u = getattr(r, "video_url", None) or getattr(r, "thumbnail_url", None)
+        if u:
+            urls.append(str(u))
+    if not urls:
+        u = getattr(m, "video_url", None) or getattr(m, "thumbnail_url", None)
+        if u:
+            urls.append(str(u))
+    return urls
