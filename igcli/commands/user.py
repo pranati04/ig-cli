@@ -92,23 +92,78 @@ def unfollow(usernames: list[str] = typer.Argument(...)):
 
 @app.command()
 @friendly_errors
+def _restrict(cl, uid: str, undo: bool = False):
+    verb = "unrestrict" if undo else "restrict"
+    return cl.private_request(
+        f"friendships/{verb}/{uid}/",
+        {"user_id": uid, "container_module": "profile"},
+    )
+
+
 def block(usernames: list[str] = typer.Argument(...)):
-    """Block one or more users."""
+    """Block one or more users (falls back to restrict — soft block — if the
+    hard-block endpoint 404s, which is currently broken upstream)."""
     cl = get_client()
     for name in usernames:
-        cl.user_block(resolve_user_id(cl, name))
-        ok(f"Blocked {name}")
+        uid = resolve_user_id(cl, name)
+        try:
+            cl.user_block(uid)
+            ok(f"Blocked {name}")
+        except Exception:
+            try:
+                _restrict(cl, uid)
+                warn(f"Hard-block endpoint is broken upstream — restricted @{name} instead "
+                     "(hides their comments, moves DMs to requests). `ig user unblock` clears it.")
+                ok(f"Restricted {name}")
+            except Exception as e:
+                err(f"Could not block or restrict {name}: {e}")
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
 def unblock(usernames: list[str] = typer.Argument(...)):
-    """Unblock one or more users."""
+    """Unblock/unrestrict one or more users."""
     cl = get_client()
     for name in usernames:
-        cl.user_unblock(resolve_user_id(cl, name))
-        ok(f"Unblocked {name}")
+        uid = resolve_user_id(cl, name)
+        done = False
+        try:
+            cl.user_unblock(uid)
+            done = True
+        except Exception:
+            pass
+        try:
+            _restrict(cl, uid, undo=True)
+            done = True
+        except Exception:
+            pass
+        if done:
+            ok(f"Unblocked {name}")
+        else:
+            err(f"Could not unblock {name}")
+    persist_session(cl)
+
+
+@app.command()
+@friendly_errors
+def restrict(usernames: list[str] = typer.Argument(...)):
+    """Restrict users (soft block — hidden comments, DMs to requests)."""
+    cl = get_client()
+    for name in usernames:
+        _restrict(cl, resolve_user_id(cl, name))
+        ok(f"Restricted {name}")
+    persist_session(cl)
+
+
+@app.command()
+@friendly_errors
+def unrestrict(usernames: list[str] = typer.Argument(...)):
+    """Remove restrict on users."""
+    cl = get_client()
+    for name in usernames:
+        _restrict(cl, resolve_user_id(cl, name), undo=True)
+        ok(f"Unrestricted {name}")
     persist_session(cl)
 
 

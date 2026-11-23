@@ -25,9 +25,17 @@ JsonOpt = typer.Option(False, "--json", help="Raw JSON output")
 @app.command()
 @friendly_errors
 def users(query: str = typer.Argument(...), as_json: bool = JsonOpt):
-    """Search users."""
+    """Search users (falls back to the web endpoint if the app search fails)."""
     cl = get_client()
-    result = cl.search_users(query)
+    try:
+        result = cl.search_users(query)
+    except Exception:
+        try:
+            result = cl.web_search_users(query)
+        except Exception as e2:
+            err(f"Both app and web search failed: {e2}")
+            persist_session(cl)
+            raise typer.Exit(1)
     persist_session(cl)
     print_or_json(as_json, result, user_table, slim=slim_user)
 

@@ -38,6 +38,9 @@ _2FA_KEYS = {
     "eligible_for_trusted_device",
     "phone_verification_settings",
     "resend_sms_delay",
+    "show_trusted_device_notification",
+    "trusted_notification_polling_duration",
+    "two_factor_trusted_notification",
 }
 
 
@@ -133,6 +136,10 @@ def _pick_2fa_method(info: dict, preferred: Optional[str]) -> str:
         return "sms"
     if _truthy(info.get("whatsapp_two_factor_on")):
         return "whatsapp"
+    if _truthy(info.get("show_trusted_device_notification")) or _truthy(
+        info.get("two_factor_trusted_notification")
+    ):
+        return "trusted_notification"
     if _truthy(info.get("totp_two_factor_on")):
         return "totp"
     vm = info.get("verification_methods")
@@ -163,6 +170,11 @@ def _manual_bloks_2fa(cl, exc, totp_seed: Optional[str], method_pref: Optional[s
     cl.bloks_two_step_verification_method_picker(context)
     if method == "backup_codes":
         cl.bloks_two_step_verification_enter_backup_code(context)
+    elif method == "trusted_notification":
+        console.print(
+            "[i]Instagram is asking you to approve this login in the app — "
+            "look for a 'Was this you?' prompt, then press Enter here.[/i]"
+        )
     else:
         cl.bloks_two_step_verification_select_method(context, selected_method=method)
         if method != "totp":
@@ -172,8 +184,26 @@ def _manual_bloks_2fa(cl, exc, totp_seed: Optional[str], method_pref: Optional[s
         code = cl.totp_generate_code(totp_seed)
         console.print(f"Generated TOTP code from --totp-seed: {code}")
     else:
-        code = typer.prompt("Two-factor code")
-    result = cl.bloks_two_step_verification_verify_code(context, code, challenge=method)
+        code = typer.prompt(
+            "Two-factor code (app code, SMS, or 8-digit backup — or press Enter if you approved in-app)",
+            default="", show_default=False,
+        )
+    if code:
+        is_backup = cl._looks_like_backup_code(code)
+        if is_backup:
+            code = cl._normalize_backup_code(code)
+            cl.bloks_two_step_verification_enter_backup_code(context)
+            challenge = "backup_code"
+        else:
+            challenge = method
+        result = cl.bloks_two_step_verification_verify_code(context, code, challenge=challenge)
+    else:
+        # in-app approval path: retry entrypoint — IG releases the flow once approved
+        console.print("[i]Checking for in-app approval… (approve 'Was this you?' in the Instagram app)[/i]")
+        result = cl.bloks_two_step_verification_entrypoint(context)
+        if isinstance(result, dict) and result.get("status") != "ok":
+            err("Not approved yet — run `ig auth login` again after approving in the app.")
+            raise typer.Exit(1)
     cl.bloks_apply_login_response(result)
     import time
 
