@@ -290,3 +290,108 @@ def blast(
             time.sleep(wait)
         persist_session(cl)
     ok(f"Done — {sent} sent, {failed} failed.")
+
+
+@app.command()
+@friendly_errors
+def watch(
+    ref: str = typer.Argument(..., help="Your post: URL, shortcode or pk"),
+    trigger: str = typer.Option(..., "--trigger", "-k", help="Word/phrase the comment must contain"),
+    text: str = typer.Option(
+        ..., "--message", "-m", help="DM to send. {user} and {name} are substituted."
+    ),
+    exact: bool = typer.Option(False, "--exact", help="Trigger must equal the whole comment"),
+    scan: int = typer.Option(200, "--scan", help="How many recent comments to scan"),
+    limit: int = typer.Option(10, "--limit", help="Max DMs per run"),
+    delay: int = typer.Option(60, "--delay", help="Base seconds between sends"),
+    jitter: int = typer.Option(30, "--jitter", help="Random extra seconds"),
+    poll: int = typer.Option(0, "--poll", help="Re-scan every N seconds (0 = run once)"),
+    resend: bool = typer.Option(False, "--resend", help="Ignore the sent log"),
+    log: Path = typer.Option(
+        CONFIG_DIR / "dm_watch_sent.json", "--log", help="Per-post sent log"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show matched commenters, send nothing"),
+):
+    """Auto-DM commenters — ManyChat-style 'comment X, get a DM'.
+
+    Scans comments on one of YOUR posts; when a comment contains --trigger,
+    sends --message to that commenter (once per user per post; reruns skip
+    people already DMed). Use --poll to keep watching for new comments.
+    """
+    from ..util import resolve_media_pk
+
+    import json as _json
+
+    sent_log = {}
+    if log.exists():
+        try:
+            sent_log = _json.loads(log.read_text())
+        except (ValueError, OSError):
+            pass
+    try:
+        text.format(user="u", name="n")
+    except (KeyError, IndexError) as e:
+        err(f"Bad template placeholder {e} — only {{user}} and {{name}} are supported.")
+        raise typer.Exit(1)
+
+    cl = get_client()
+    media_pk = resolve_media_pk(cl, ref)
+    log_key = str(media_pk)
+    already = set(sent_log.get(log_key, []))
+    me = str(cl.user_id)
+    trig = trigger.casefold()
+
+    def matches(body: str) -> bool:
+        return body.strip().casefold() == trig if exact else trig in body.casefold()
+
+    def once() -> int:
+        comments = cl.media_comments(str(media_pk), amount=scan)
+        hits = []
+        seen = set()
+        for c in comments:
+            u = getattr(c, "user", None)
+            if not u or str(u.pk) == me or str(u.pk) in seen:
+                continue
+            seen.add(str(u.pk))
+            if matches(c.text or ""):
+                hits.append(u)
+        return hits
+
+    round_n = 0
+    while True:
+        round_n += 1
+        hits = [u for u in once() if str(u.pk) not in already][:limit]
+        if not hits:
+            info(f"[pass {round_n}] no new commenters matching '{trigger}'.")
+        elif dry_run:
+            ok(f"{len(hits)} matched commenter(s) for '{trigger}':")
+            for u in hits:
+                console.print(f"  @{u.username}")
+            return
+        else:
+            sent = 0
+            for i, u in enumerate(hits):
+                try:
+                    rendered = text.format(user=u.username, name=u.full_name or u.username)
+                    cl.direct_send(rendered, user_ids=[int(u.pk)])
+                    sent += 1
+                    already.add(str(u.pk))
+                    sent_log[log_key] = sorted(already)
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    log.write_text(_json.dumps(sent_log, indent=2))
+                    ok(f"[{i + 1}/{len(hits)}] DM sent to @{u.username}")
+                except (FeedbackRequired, RateLimitError):
+                    err("Action-blocked mid-run — stopping. Wait before resuming.")
+                    persist_session(cl)
+                    raise typer.Exit(1)
+                except ClientError as e:
+                    warn(f"@{u.username} failed: {e}")
+                if i < len(hits) - 1:
+                    wait = delay + (random.uniform(0, jitter) if jitter else 0)
+                    info(f"  waiting {wait:.0f}s…")
+                    time.sleep(wait)
+            persist_session(cl)
+            info(f"pass {round_n}: {sent} DM(s) sent.")
+        if not poll:
+            return
+        time.sleep(poll)

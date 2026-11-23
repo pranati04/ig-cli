@@ -20,7 +20,13 @@ from ..output import (
     slim_user,
     user_table,
 )
-from ..util import download_media, media_urls, resolve_media_id, resolve_media_pk
+from ..util import (
+    download_media,
+    media_urls,
+    resolve_media_id,
+    resolve_media_pk,
+    resolve_user_id,
+)
 
 app = typer.Typer(
     help="Media actions. Refs accept a post URL, shortcode, or pk.",
@@ -219,6 +225,22 @@ def download(
     for p in download_media(cl, m, out):
         ok(f"Saved {p}")
     persist_session(cl)
+
+
+@app.command()
+@friendly_errors
+def share(
+    ref: str = typer.Argument(..., help="Post/reel URL, shortcode or pk"),
+    to: List[str] = typer.Option(..., "--to", "-t", help="Username(s) to share with"),
+):
+    """Share a post via DM to one or more users."""
+    cl = get_client()
+    m = cl.media_info(resolve_media_pk(cl, ref))
+    uids = [resolve_user_id(cl, u) for u in to]
+    mtype = "video" if getattr(m, "media_type", 1) == 2 else "photo"
+    cl.direct_media_share(str(m.pk), user_ids=uids, media_type=mtype)
+    persist_session(cl)
+    ok(f"Shared {ref} with {', '.join(to)}")
 
 
 @app.command()

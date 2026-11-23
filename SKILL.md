@@ -59,7 +59,9 @@ ig --json search users "name"              # find accounts
 ig media like <ref>                        # like / unlike / save / unsave / archive / unarchive
 ig media comment <ref> "text"              # comment
 ig user follow <username>                  # follow / unfollow / block / unblock
-ig story like <story_pk>                   # like a story
+ig story like <username>                   # like all their active stories
+ig media share <ref> --to <user>           # share a post via DM
+ig dm watch <your-post> --trigger "word" -m "msg {user}!" --dry-run   # auto-DM commenters
 ```
 
 ### Post

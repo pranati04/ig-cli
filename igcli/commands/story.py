@@ -115,22 +115,33 @@ def viewers(story_pk: int = typer.Argument(...), as_json: bool = JsonOpt):
 
 @app.command()
 @friendly_errors
-def like(story_pk: int = typer.Argument(...)):
-    """Like a story."""
+def like(
+    target: str = typer.Argument(..., help="Username (likes all their stories) or story pk with --pk"),
+    pk: bool = typer.Option(False, "--pk", help="Treat target as a story pk"),
+):
+    """Like stories — `ig story like <username>` likes all active stories."""
     cl = get_client()
-    cl.story_like(story_pk)
+    pks = [target] if pk or target.isdigit() else [str(s.pk) for s in cl.user_stories(resolve_user_id(cl, target))]
+    if not pks:
+        err(f"No active stories for {target}")
+        raise typer.Exit(1)
+    n = sum(1 for p in pks if cl.story_like(str(p)))
     persist_session(cl)
-    ok("Story liked.")
+    ok(f"Liked {n} story(ies)")
 
 
 @app.command()
 @friendly_errors
-def unlike(story_pk: int = typer.Argument(...)):
-    """Remove your story like."""
+def unlike(
+    target: str = typer.Argument(..., help="Username or story pk with --pk"),
+    pk: bool = typer.Option(False, "--pk", help="Treat target as a story pk"),
+):
+    """Unlike stories — `ig story unlike <username>` unlikes all active stories."""
     cl = get_client()
-    cl.story_unlike(story_pk)
+    pks = [target] if pk or target.isdigit() else [str(s.pk) for s in cl.user_stories(resolve_user_id(cl, target))]
+    n = sum(1 for p in pks if cl.story_unlike(str(p)))
     persist_session(cl)
-    ok("Story unliked.")
+    ok(f"Unliked {n} story(ies)")
 
 
 @app.command()
