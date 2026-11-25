@@ -537,3 +537,22 @@ def note(
         n = cl.create_note(text, audience=aud)
     persist_session(cl)
     ok(f"Note posted: \"{getattr(n, 'text', text)}\" (audience: {'close friends' if close_friends else 'mutual followers'})")
+
+
+@app.command(name="note-delete")
+@friendly_errors
+def note_delete(yes: bool = typer.Option(False, "--yes", "-y")):
+    """Delete your active Instagram Note."""
+    cl = get_client()
+    notes = cl.get_notes()
+    mine = [n for n in notes if str(getattr(getattr(n, "user", None), "pk", "")) == str(cl.user_id)]
+    if not mine:
+        ok("No active note to delete.")
+        return
+    for n in mine:
+        text = getattr(n, "text", "")
+        if not yes and not typer.confirm(f"Delete note \"{text[:40]}\"?"):
+            continue
+        cl.delete_note(n.id)
+        ok(f"Deleted note ({n.id})")
+    persist_session(cl)
