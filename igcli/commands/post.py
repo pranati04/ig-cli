@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
@@ -16,7 +17,7 @@ from instagrapi.types import (
     StoryPoll,
 )
 
-from ..client import friendly_errors, get_client, persist_session
+from ..client import CONFIG_DIR, friendly_errors, get_client, persist_session
 from ..output import console, err, info, ok, warn
 from ..util import (
     is_video,
@@ -309,29 +310,9 @@ def batch(
 
     cl = get_client()
     for i, item in enumerate(items):
-        t = item["type"]
-        cap = item.get("caption", "")
-        tags = parse_usertags(cl, item.get("tags", []))
-        loc = resolve_location(cl, item["location"]) if item.get("location") else None
-        at = parse_datetime(item["at"]) if item.get("at") else None
-        info(f"[{i + 1}/{len(items)}] posting {t} …")
+        info(f"[{i + 1}/{len(items)}] posting {item['type']} …")
         try:
-            if t == "photo":
-                m = cl.photo_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
-            elif t == "video":
-                m = cl.video_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
-            elif t == "reel":
-                m = cl.clip_upload(base / item["path"], cap, usertags=tags, location=loc)
-            elif t == "album":
-                m = cl.album_upload([base / p for p in item["paths"]], cap, usertags=tags, location=loc, schedule_at=at)
-            else:  # story
-                extras = _story_extras(cl, item.get("mention", []), item.get("link"), item.get("hashtag"))
-                if is_video(base / item["path"]):
-                    s = cl.video_upload_to_story(base / item["path"], cap, **extras)
-                else:
-                    s = cl.photo_upload_to_story(base / item["path"], cap, **extras)
-                ok(f"  story pk {s.pk}")
-                m = None
+            m = _post_manifest_item(cl, base, item)
             if m is not None:
                 ok(f"  https://instagram.com/p/{m.code}/ (pk {m.pk})")
         except Exception as e:
@@ -342,6 +323,165 @@ def batch(
         if i < len(items) - 1 and delay:
             time.sleep(delay)
     ok("Batch complete.")
+
+
+def _post_manifest_item(cl, base: Path, item: dict, native_schedule: bool = True):
+    """Post one manifest item (photo/video/reel/album/story). Returns Media or None."""
+    t = item["type"]
+    cap = item.get("caption", "")
+    tags = parse_usertags(cl, item.get("tags", []))
+    loc = resolve_location(cl, item["location"]) if item.get("location") else None
+    at = parse_datetime(item["at"]) if (native_schedule and item.get("at")) else None
+    if t == "photo":
+        return cl.photo_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
+    if t == "video":
+        return cl.video_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
+    if t == "reel":
+        return cl.clip_upload(base / item["path"], cap, usertags=tags, location=loc)
+    if t == "album":
+        return cl.album_upload([base / p for p in item["paths"]], cap, usertags=tags, location=loc, schedule_at=at)
+    extras = _story_extras(cl, item.get("mention", []), item.get("link"), item.get("hashtag"))
+    if is_video(base / item["path"]):
+        s = cl.video_upload_to_story(base / item["path"], cap, **extras)
+    else:
+        s = cl.photo_upload_to_story(base / item["path"], cap, **extras)
+    ok(f"  story pk {s.pk}")
+    return None
+
+
+QUEUE_FILE = CONFIG_DIR / "post_queue.json"
+
+
+def _load_queue() -> list:
+    import json as _json
+
+    if QUEUE_FILE.exists():
+        try:
+            return _json.loads(QUEUE_FILE.read_text())
+        except (ValueError, OSError):
+            pass
+    return []
+
+
+def _save_queue(items: list) -> None:
+    import json as _json
+
+    QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    QUEUE_FILE.write_text(_json.dumps(items, indent=2))
+
+
+@app.command(name="queue-add")
+@friendly_errors
+def queue_add(
+    type_: str = typer.Option(..., "--type", "-t", help="photo|video|reel|album|story"),
+    paths: List[Path] = typer.Option(..., "--path", "-p", help="Media file (repeat for album)"),
+    at: str = typer.Option(..., "--at", help="Post at: 'YYYY-MM-DD HH:MM'"),
+    caption: str = CaptionOpt,
+    location: Optional[str] = LocationOpt,
+    tag: List[str] = TagOpt,
+    mention: List[str] = typer.Option([], "--mention", "-m", help="Story mention"),
+    link: Optional[str] = typer.Option(None, "--link", help="Story link sticker"),
+    hashtag: Optional[str] = typer.Option(None, "--hashtag", help="Story hashtag sticker"),
+):
+    """Queue a post for later — local scheduling (works on any account).
+
+    Instagram's native --at scheduling requires a professional account;
+    this keeps the post in a local queue until `post queue-run` fires it.
+    Run queue-run from cron/launchd/an agent for hands-off scheduling.
+    """
+    if type_ not in {"photo", "video", "reel", "album", "story"}:
+        err(f"Unknown type '{type_}' — photo|video|reel|album|story")
+        raise typer.Exit(1)
+    at_dt = parse_datetime(at)
+    item = {
+        "type": type_,
+        "caption": read_caption(caption, None),
+        "at": at_dt.isoformat(),
+        "base": str(Path.cwd()),
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "done": False,
+    }
+    if type_ == "album":
+        item["paths"] = [str(p.resolve()) for p in paths]
+    else:
+        item["path"] = str(paths[0].resolve())
+    if location:
+        item["location"] = location
+    if tag:
+        item["tags"] = tag
+    if mention:
+        item["mention"] = mention
+    if link:
+        item["link"] = link
+    if hashtag:
+        item["hashtag"] = hashtag
+    q = _load_queue()
+    q.append(item)
+    _save_queue(q)
+    ok(f"Queued {type_} for {at_dt} — {len(q)} item(s) in queue. Run `ig post queue-run` when due.")
+
+
+@app.command(name="queue")
+@friendly_errors
+def queue_list(clear_done: bool = typer.Option(False, "--clear-done", help="Drop completed items")):
+    """List the local post queue."""
+    q = _load_queue()
+    if clear_done:
+        q = [i for i in q if not i.get("done")]
+        _save_queue(q)
+        ok("Cleared completed items.")
+    if not q:
+        console.print("Queue is empty.")
+        return
+    for i, item in enumerate(q):
+        status = "✓ done" if item.get("done") else ("DUE" if _queue_due(item) else "waiting")
+        f = item.get("path") or ",".join(Path(p).name for p in item.get("paths", []))
+        console.print(f"  [{i}] {status:8} {item['at']}  {item['type']:6} {Path(f).name}  {(item.get('caption') or '')[:30]}")
+
+
+def _queue_due(item: dict) -> bool:
+    if item.get("done"):
+        return False
+    try:
+        return datetime.fromisoformat(item["at"]).replace(tzinfo=None) <= datetime.now()
+    except (KeyError, ValueError):
+        return False
+
+
+@app.command(name="queue-run")
+@friendly_errors
+def queue_run(
+    all_items: bool = typer.Option(False, "--all", help="Post everything, ignore schedule"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip per-item confirmation on failure"),
+):
+    """Post every queued item whose time has come (idempotent — done items skip).
+
+    Designed for cron/launchd/agents: `*/15 * * * * ig post queue-run`.
+    """
+    q = _load_queue()
+    due = [(i, it) for i, it in enumerate(q) if all_items or _queue_due(it)]
+    if not due:
+        ok("Nothing due.")
+        return
+    cl = get_client()
+    for idx, item in due:
+        info(f"posting queued {item['type']} (was scheduled {item.get('at')}) …")
+        try:
+            m = _post_manifest_item(cl, Path(item.get("base") or "."), item, native_schedule=False)
+            item["done"] = True
+            item["posted_at"] = datetime.now().isoformat(timespec="seconds")
+            if m is not None:
+                item["result"] = f"https://instagram.com/p/{m.code}/"
+                ok(f"  {item['result']}")
+        except Exception as e:
+            item.setdefault("errors", []).append(str(e)[:200])
+            err(f"  failed: {e}")
+            if not yes and not typer.confirm("Continue?", default=True):
+                _save_queue(q)
+                raise typer.Exit(1)
+        _save_queue(q)
+        persist_session(cl)
+    ok("Queue run complete.")
 
 
 @app.command()
