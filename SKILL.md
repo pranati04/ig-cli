@@ -1,100 +1,109 @@
 ---
 name: igcli
-description: Control Instagram from the command line — browse feeds, reels, stories and profiles, view/download media, post content, and send/blast DMs. Private-API based (instagrapi); use compact JSON mode to minimize output tokens.
+description: Control Instagram from the command line — browse feeds/reels/stories/profiles, view/download media, post photos/reels/albums/notes with captions/music/stickers, schedule posts via a local queue, and automate DMs (bulk sends, comment→DM triggers, inbox autoresponder). Private-API based (instagrapi); use --json to minimize output tokens.
 ---
 
 # igcli — Instagram CLI for agents
 
-`ig` is a Typer CLI over Instagram's private API (instagrapi). Session persists in
-`~/.config/igcli/session.json` (override dir with `IGCLI_HOME`).
+`ig` is a Typer CLI over Instagram's private API (instagrapi). Session persists
+in `~/.config/igcli/` (`IGCLI_HOME` overrides; `ig --profile NAME` isolates
+accounts).
 
 ## Golden rules
 
-- **Always use `ig --json <cmd>`** — output is compact slim JSON (pk, url, user,
-  caption, counts). Add `--full` only when you need raw fields. Or `IGCLI_JSON=1`.
-- Errors print `{"ok": false, "error": "..."}` on stderr, exit code 1.
-- Most entities resolve flexibly: posts accept URL / shortcode / pk; users accept
-  username (`me` = current account).
-- `ig <group> <cmd> --help` shows options; `ig agent-guide` prints a one-page cheat
-  sheet.
+- **Always use `ig --json <cmd>`** — compact slim JSON (pk, url, user, caption,
+  counts). `--full` = raw model dumps. `IGCLI_JSON=1` also works.
+- Errors: `{"ok": false, "error": "..."}` on stderr + exit 1.
+- Refs: posts accept URL/shortcode/pk; users accept username (`me` = self).
+- `--dry-run` exists on every risky/bulk op — use it first.
+- `ig <group> <cmd> --help` for options; `ig agent-guide` = one-page cheat sheet.
 
 ## Auth
 
 ```bash
-ig auth login                 # interactive; auto-falls-back web endpoint on version-gate
-ig auth status                # verify session is live
-ig auth login --sessionid X   # import browser cookie (no password needed)
+ig auth login                 # interactive; 2FA accepts app/SMS/8-digit backup code
+                              # or press Enter after approving "Was this you?" in-app
+ig auth login --web           # force web endpoint (when app login is version-gated)
+ig auth login --sessionid X   # import browser cookie
+ig auth status                # verify session
 ```
-
-If login asks for a 2FA code and none arrives, check Instagram app approvals first;
-`--2fa-method sms` forces SMS. Rate limits: a fresh login may need minutes before
-write actions succeed.
 
 ## Cookbook
 
-### Browse a user
+### Browse
 ```bash
-ig --json feed user <username> -n 20       # posts (pk, url, caption, likes)
-ig --json feed reels <username>            # reels only
-ig --json story list <username>            # active stories
-ig --json user info <username>             # profile + counts
-ig --json user followers <username> -n 50  # lists: followers / following / likers via media likers
+ig --json feed user <u> -n 20            # grid
+ig --json feed reels <u>                 # their reels
+ig --json feed explore|reels-explore -n 12   # discovery (keyword media search is dead)
+ig --json story list <u>                 # active stories
+ig --json user info|followers|following <u>
 ```
 
-### View / download media
+### View / download
 ```bash
-ig media view <ref>                        # ANSI image render in terminal (albums=all items)
-ig media url <ref>                         # raw CDN URLs (no download) — pipe to mpv/browser
-ig media download <ref> -o ./dl            # download photo/video/reel/album
-ig feed user <u> --download -o ./dl        # bulk-download their grid + _manifest.json
-ig story download <u> -o ./dl              # download active stories
-```
-
-### Discover & interact
-```bash
-ig --json feed explore -n 12               # explore page
-ig --json feed reels-explore -n 10         # reels-tab feed
-ig --json search reels "topic" -n 12       # reels keyword search
-ig --json search users "name"              # find accounts
-ig media like <ref>                        # like / unlike / save / unsave / archive / unarchive
-ig media comment <ref> "text"              # comment
-ig user follow <username>                  # follow / unfollow / block / unblock
-ig story like <username>                   # like all their active stories
-ig media share <ref> --to <user>           # share a post via DM
-ig dm watch <post> -k link -k "send it" -m "msg {user}!" -r "check DMs" -r "sent it!" --dry-run
+ig media view <ref> [--width N]          # terminal render (iTerm2/kitty = real pixels)
+ig media url <ref> [--open]              # CDN URLs, no download
+ig media download <ref> -o ./dl
+ig feed user <u> --download -o ./dl      # bulk + _manifest.json
+ig story download <u> -o ./dl
 ```
 
 ### Post
 ```bash
-ig post photo img.jpg -c "caption"
-ig post video v.mp4 -c "caption"
-ig post reel r.mp4 -c "caption"
-ig post album a.jpg b.jpg -c "caption"
-ig post story s.jpg --mention user --link URL --hashtag tag --location "Paris" --poll "Q|A|B"
-ig post reshare <ref> --background bg.jpg   # share a post to your story
-ig post note "text" --music "song name"     # note / music note (inbox bubble)
-ig post reel r.mp4 --music "song name"      # reel with a song attached
-ig post batch manifest.json --delay 300    # JSON manifest, paced, --dry-run to validate
+ig post photo pic.jpg -c "cap" --tag user:0.5,0.5 --location "Paris" --music "song"
+ig post reel clip.mp4 -c "cap" --music "song"
+ig post album a.jpg b.jpg -c "cap" --location "Paris" --music "song"
+ig post story s.jpg -c "txt" --mention u --link URL --hashtag t --location "X" \
+    --poll "Q|A|B" --music "song"
+ig post reshare <ref>                    # share a post to your story
+ig post note "text" --close-friends --music "song"
+ig post note-delete
+ig post batch manifest.json --delay 300 --dry-run
+```
+
+### Schedule (local queue — native --at is pro-accounts-only)
+```bash
+ig post queue-add -t photo -p f.jpg --at "2026-12-01 09:00" -c "cap"
+ig post queue                            # list (waiting/DUE/done)
+ig post queue-rm 0 | --all
+ig post queue-run                        # fire due items; cron: */15 * * * * ig post queue-run
+```
+
+### Interact
+```bash
+ig media like|unlike|save|unsave|archive <refs>...
+ig media comment <ref> "text" [--reply-to pk]
+ig media comments <ref> | comment-pin|-unpin|-delete|-like
+ig story like <user>                     # likes ALL active stories
+ig story share <user> --to <friend>
+ig media share <ref> --to <friend>       # share post via DM
+ig user follow|unfollow <names>...
+ig user restrict|mute <names>...         # block auto-falls-back to restrict
+ig user unfollowers                      # who unfollowed (snapshot diff)
 ```
 
 ### DMs
 ```bash
-ig --json dm threads -n 10                 # inbox
-ig dm read <thread_id> -n 10               # messages (pk also works)
-ig dm send "text" --to <user>              # single DM (--media img.jpg for photo)
-ig dm send "text" --to a --to b            # group thread (NOT separate DMs)
-ig dm blast "hey {user}!" --to a --to b --delay 90 --dry-run   # separate DMs each
-ig dm blast "msg" --file users.txt --limit 20 --jitter 45      # from file, paced
+ig --json dm threads -n 10               # inbox
+ig dm read <tid|--user name> -n 10
+ig dm send "text" --to <user>            # 1:1  (--to a --to b = group)
+ig dm send-photo|send-video <file> --to <user>
+ig dm blast "hi {user}!" --file users.txt --limit 10 --delay 90 --jitter 45 --dry-run
+ig dm watch <post> -k link -k "send it" -m "msg {user}" \
+    -r "check DMs" -r "sent it!" --poll 300 --dry-run   # comment→DM trigger
+ig dm auto -k "price=$5" -m "fallback {user}" --poll 60 --dry-run  # inbox responder
 ```
 
-`dm blast` is idempotent: sent users are logged in `~/.config/igcli/dm_sent.json`
-and skipped on reruns (`--resend` overrides; `--dry-run` shows the plan).
+`blast`/`watch`/`auto` are idempotent via `~/.config/igcli/{dm_sent,
+dm_watch_sent,dm_auto_state}.json` — reruns skip processed users/messages;
+`--resend` overrides.
 
 ## Safety
 
-- Writes (post/comment/DM/blast) can trigger Instagram action-blocks. Keep blast
-  `--limit` ≤ 50/day and `--delay` ≥ 60s. If `FeedbackRequired` appears, stop.
-- Bulk-download is read-only; safe to use generously.
-- `dm blast --dry-run` and `post batch --dry-run` validate without side effects.
-- The private API is undocumented — a command failing with `needs_upgrade` or
-  `challenge_required` means re-run `ig auth login`, not a code bug.
+- Writes can trigger action-blocks: keep blast `--limit` ≤ 50/day,
+  `--delay` ≥ 60s. `FeedbackRequired` = stop immediately.
+- Downloads are read-only — safe at volume.
+- `needs_upgrade`/`challenge_required`/`login_required` errors → re-run
+  `ig auth login`, not a code bug.
+- Known-broken upstream: hard block (→restrict fallback), keyword media
+  search (→explore fallback), native --at scheduling (→local queue).

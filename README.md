@@ -1,158 +1,174 @@
 # igcli
 
-A command-line interface for Instagram, built on
-[instagrapi](https://github.com/subzeroid/instagrapi) (private API) +
-[Typer](https://typer.tiangolo.com) + [Rich](https://rich.readthedocs.io).
+A command-line interface for Instagram — browse feeds and stories, download and
+view media, post photos/reels/albums/notes, automate DMs, and manage your
+account. Built on [instagrapi](https://github.com/subzeroid/instagrapi)
+(private API) + [Typer](https://typer.tiangolo.com) + [Rich](https://rich.readthedocs.io).
 
-> ⚠️ This uses Instagram's private API — the same one the mobile app uses. It is
-> against Instagram's ToS and heavy/aggressive use can get an account
-> rate-limited or flagged. Prefer a secondary account, keep delays between bulk
-> actions, and don't run it 24/7.
+Designed for humans *and* AI agents: compact JSON output, idempotent bulk
+operations, and a `SKILL.md`/`agent-guide` reference small enough for a system
+prompt.
+
+> ⚠️ Uses Instagram's private API — unofficial and against Instagram's ToS.
+> Aggressive use can get an account action-blocked or flagged. Prefer a
+> secondary account, keep delays between bulk actions, don't run it 24/7.
 
 ## Install
 
 ```bash
 python3 -m venv .venv
 ./.venv/bin/pip install -e .
-./.venv/bin/ig --help        # or: .venv/bin/python -m igcli
+./.venv/bin/ig --help
 
-# optional: put `ig` on your PATH
+# put `ig` on PATH
 ln -sf "$(pwd)/.venv/bin/ig" ~/.local/bin/ig
 ```
 
-## Quick start
+Deps: `instagrapi`, `typer`, `rich`, `pillow` (terminal image render),
+`moviepy` (story/reel music muxing; bundles ffmpeg via imageio-ffmpeg).
+
+## Logging in
 
 ```bash
-ig auth login                     # prompts for credentials, handles 2FA
-ig auth login --web               # force the web login endpoint directly
-ig auth login --totp-seed <base32># auto-generate authenticator-app codes (env: IGCLI_TOTP_SEED)
-ig auth login --sessionid <id>    # import a browser session instead of password login
-ig auth status                    # who's logged in
-
-ig post photo sunset.jpg -c "golden hour #sky"
-ig post reel clip.mp4 -c "new reel" --tag friend
-ig post album a.jpg b.jpg c.mp4 -c "weekend"
-ig post story pic.jpg --mention friend --link "https://example.com"
-
-ig feed timeline -n 20
-ig story view someone --no-seen
-ig dm threads
-ig dm send "hey" --to friend
-ig media like https://instagram.com/p/SHORTCODE/
-ig user info nasa
-ig search hashtag travel --recent -n 30
+ig auth login                       # prompts for credentials + 2FA
+ig auth status                      # verify session
+ig auth logout
 ```
 
-## Command map
+At the 2FA prompt you can enter: an authenticator-app code, an SMS code, an
+8-digit **backup/recovery code**, or just press **Enter** if Instagram is asking
+you to approve "Was this you?" in the app.
 
-| Group | Commands |
-|---|---|
-| `auth` | `login`, `logout`, `status` |
-| `account` | `info`, `edit` (--bio/--full-name/--url/--email/--phone), `picture`, `set-private`, `set-public`, `security` |
-| `post` | `photo`, `video`, `reel`, `album`, `story`, `batch` |
-| `feed` | `timeline`, `user`, `reels`, `liked`, `saved`, `collections` |
-| `story` | `tray`, `list`, `view`, `download`, `viewers`, `like`, `unlike`, `delete` |
-| `dm` | `threads`, `read`, `send`, `send-photo`, `send-video`, `pending`, `approve`, `search`, `seen` |
-| `user` | `info`, `followers`, `following`, `follow`, `unfollow`, `block`, `unblock`, `remove-follower`, `requests`, `approve`, `decline`, `highlights`, `friendship` |
-| `media` | `info`, `like`, `unlike`, `comment`, `comments`, `likers`, `save`, `unsave`, `archive`, `unarchive`, `edit`, `pin`, `unpin`, `delete`, `download` |
-| `search` | `users`, `hashtags`, `top`, `places`, `hashtag`, `tag` |
-| `activity` | `list` |
-
-### Refs
-
-- **Media** arguments accept a post **URL**, **shortcode**, or numeric **pk**.
-- **User** arguments accept `@name`, `name`, a **user id**, or a profile URL.
-- Most read commands take `--json` for raw output.
-
-## For AI agents
-
-This CLI is designed to be driven by agents with minimal token spend:
-
-- **`ig --json <cmd>`** — global compact-JSON mode (env `IGCLI_JSON=1`).
-  Read commands emit *slim* schemas (~10x smaller than raw model dumps):
-  media → `{pk, code, url, type, user, caption, likes, comments, views, taken_at}` etc.
-- **`ig --json --full <cmd>`** — full instagrapi model dumps (env `IGCLI_FULL=1`).
-- **Errors** are machine-readable: `{"ok": false, "error": "..."}` on stderr + exit 1.
-- **`ig agent-guide`** — prints a compact command reference suitable for
-  pasting into an agent's system prompt.
-- **Batch semantics**: `media like/save/archive` take multiple refs per call;
-  `feed user|reels --download -o DIR` bulk-downloads and writes
-  `_manifest.json`; `post batch manifest.json` posts many items;
-  `dm blast` sends paced 1:1 DMs and logs sent users to
-  `~/.config/igcli/dm_sent.json` so reruns are idempotent (`--resend` overrides).
+Fallback paths when Instagram rejects the app login ("version out of date"):
 
 ```bash
-IGCLI_JSON=1 ig feed user nasa -n 10   # agent-style: always JSON
+ig auth login                       # auto-falls back to the web endpoint
+ig auth login --web                 # force web login
+ig auth login --sessionid <cookie>  # import browser sessionid
+ig auth login --2fa-method sms      # force SMS delivery
+ig auth login --totp-seed <base32>  # auto-generate TOTP codes
 ```
 
-### Posting options
+Sessions persist in `~/.config/igcli/` (`0700`, session file `0600`).
+Override the dir with `IGCLI_HOME`.
 
-- `--caption/-c` — caption text; `-` reads from stdin; `--caption-file` for files
-- `--tag user` / `--tag user:x,y` — tag users at x,y in 0..1 (repeatable)
-- `--location/-l` — place name or `lat,lng`
-- `--at "YYYY-MM-DD HH:MM"` — schedule via Instagram's native scheduler
-  (photos, videos, albums; not reels)
+> `--password`/`--sessionid` as CLI args are visible in shell history and
+> `ps` — the bare `ig auth login` prompt avoids that.
 
-### Batch posting
+## Global flags
 
-```bash
-ig post batch manifest.json --delay 10 --dry-run
+```
+ig --json <cmd>        slim structured output (agent mode; IGCLI_JSON=1)
+ig --full <cmd>        raw instagrapi model JSON
+ig --profile NAME      separate session per account (multi-account; IGCLI_PROFILE)
+ig agent-guide         one-page command reference sized for LLM context
 ```
 
-```json
-[
-  {"type": "photo", "path": "a.jpg", "caption": "morning", "at": "2026-12-01 09:00"},
-  {"type": "album", "paths": ["x.jpg", "y.mp4"], "caption": "dump"},
-  {"type": "reel", "path": "r.mp4", "caption": "watch"},
-  {"type": "story", "path": "s.jpg", "mention": ["friend"], "link": "https://x.io"}
-]
+Entity refs are flexible everywhere: posts accept **URL / shortcode / pk**;
+users accept **username** (`me` = current account).
+
+## Command reference
+
+### `ig auth`
+```
+login  logout  status
 ```
 
-Paths are relative to the manifest file.
+### `ig post`
+```
+photo {file}          -c cap --tag user:x,y --location "place" --at "when" --music "song"
+video {file}          -c cap --thumbnail img --tag/--location/--at
+reel {file}           -c cap --thumbnail img --location --music "song"
+album {files}...      -c cap --location --at --music "song"
+story {file}          -c text --mention u --link URL --hashtag t --location p
+                      --poll "Q|A|B" --music "song" --duration 15
+reshare {ref}         share a post to your story [--background img] [-c text]
+note "text"           [--close-friends] [--music "song"]
+note-delete           remove your active note [--yes]
+batch manifest.json   JSON manifest posting [--delay SEC] [--dry-run]
+queue-add             -t photo|video|reel|album|story -p file --at "YYYY-MM-DD HH:MM"
+                      [-c cap --location --tag --mention --link --hashtag]
+queue                 list queued items [--clear-done]
+queue-rm {idx}...     remove queued items [--all]
+queue-run             post everything due (idempotent; cron-friendly) [--all]
+```
 
-## Session
+### `ig feed`
+```
+timeline [-n N]  user [name] [-n N --download -o DIR]
+reels [name] [-n N --download -o DIR]
+liked  saved  collections  explore [-n N]  reels-explore [-n N]
+```
+`--download` bulk-saves media and writes a `_manifest.json`.
 
-Stored at `~/.config/igcli/` (`IGCLI_HOME` to override). `session.json` holds the
-device fingerprint + cookies (mode `0600`, dir `0700`) and is reused until
-Instagram expires it — just run `ig auth login` again if a command reports the
-session expired.
+### `ig story`
+```
+tray  list {user}  view {user} [--no-seen --inline --width N]
+download {user|pk} -o DIR  viewers {pk}
+like {user|--pk id}  unlike  share {user|--pk id} --to u [--all]  delete {pk}
+```
+`story like <user>` likes **all** their active stories; `--pk` targets one.
 
-Security notes:
+### `ig dm`
+```
+threads [-n N]  read {tid|--user name}  send "t" --to u [--to u2 = group]
+send-photo/-video {file} --to u  pending  approve {tid}  search "q"  seen {tid} {mid}
+blast "msg {user}" --to u...|--file users.txt [--limit N --delay 60 --jitter 30
+    --resend --log F --dry-run]                      # individual 1:1 DMs, idempotent
+watch {post-ref} -k trigger... -m "msg" [--exact] [-r "comment reply"]...
+    [--poll SEC --scan N --limit N --resend --dry-run] # comment→DM automation
+auto [-k "trigger=reply"]... [-m "fallback"] [--threads N --poll SEC --dry-run]
+                                                     # inbox autoresponder
+```
+`blast` and `watch` keep sent logs — reruns skip already-messaged users.
 
-- Prefer omitting `--password`/`--sessionid` and typing when prompted — CLI
-  args are visible in shell history and process lists.
-- Credentials are never written to disk; only Instagram's session artifacts are.
-- `dm_sent.json` logs the users you've DMed (for blast idempotency) — delete
-  it to reset, or pass `--resend`.
+### `ig user`
+```
+info [u]  followers [u] [-n N]  following [u]  follow  unfollow
+block (→ restrict fallback)  unblock  restrict  unrestrict
+remove-follower  requests  approve  decline  highlights  friendship
+mute [--posts --stories]  unmute  pinned [u]  unfollowers (snapshot+diff)
+```
 
-## Troubleshooting
+### `ig media` — `ref` = URL / shortcode / pk
+```
+info  url [--open]  view [--width N]        # view renders image in terminal
+like  unlike  likers  comment [--reply-to]  comments
+comment-pin  comment-unpin  comment-delete  comment-like
+save  unsave  archive  unarchive  edit  pin  unpin  delete  download  share --to u
+```
 
-### "Your version of Instagram is out of date…"
+### `ig search` / `ig account` / `ig activity`
+```
+search users|hashtags|top|places {q}   search hashtag|tag {name}   search reels {q}
+account info|edit [--name --bio --url]|picture {img}|set-private|set-public|security
+activity list [-n N]
+```
 
-Instagram periodically bumps the minimum app version it accepts on the
-password-login endpoint, and instagrapi's bundled app profile gets rejected
-until the library ships a newer one. Workarounds, best first:
+## Agent features
 
-1. **Web login (automatic):** `ig auth login` falls back to instagram.com's
-   web login endpoint (`/accounts/login/ajax/`) — the same one the website
-   uses — when the app login is version-gated. It isn't version-gated and
-   supports 2FA. Force it directly with `ig auth login --web`.
+- **`--json` everywhere** — slim schemas (~10× smaller than raw models)
+- **Machine errors** — `{"ok": false, "error": "..."}` on stderr, exit 1
+- **Idempotency** — `dm blast`/`dm watch`/`dm auto`/`queue-run` all track state
+  and skip already-processed items
+- **Manifests** — `post batch`, feed `--download` writes `_manifest.json`
+- **Dry-run** — `blast`, `watch`, `auto`, `batch` preview side-effect-free
+- **State files** (`~/.config/igcli/`): `post_queue.json`, `dm_sent.json`,
+  `dm_watch_sent.json`, `dm_auto_state.json`, `followers_<u>.json`
 
-2. **Browser sessionid:** log in at instagram.com, copy the `sessionid`
-   cookie (DevTools → Application → Cookies), then:
-   ```bash
-   ig auth login --sessionid <value>
-   ```
+## Known limitations (upstream, not bugs)
 
-3. **Older app profile / legacy endpoint:**
-   ```bash
-   ig auth login --app-version 448.0.0.0.20
-   ig auth login --legacy
-   ```
+Instagram periodically kills private-API endpoints. Currently:
 
-### 2FA asks for a code but none arrives
+| Feature | Status | Workaround in place |
+|---|---|---|
+| Password login on app endpoint | version-gated | `--web` / `--sessionid` / auto-fallback |
+| Hard `block` | endpoint removed | auto-falls back to `restrict` |
+| Keyword reel/media search | returns empty | `explore`/`reels-explore` fallback |
+| Place-name lookup | endpoint dead | OSM geocode → lat/lng endpoint |
+| Native `--at` scheduling | pro accounts only | local `queue-add`/`queue-run` |
+| `restrict`/`unrestrict` | uses live endpoint, unverified long-term | — |
 
-If your account's 2FA uses an **authenticator app**, Instagram never sends a
-code — the prompt now tells you which methods are enabled. Enter the current
-6-digit code from your authenticator app, or pass `--totp-seed <base32>` /
-set `IGCLI_TOTP_SEED` to auto-generate it. An 8-digit backup code also works.
+Not possible at all: private accounts without following, others' DMs,
+deleted content, question/countdown/quiz story stickers (payload shape not in
+instagrapi yet).

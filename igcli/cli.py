@@ -31,39 +31,57 @@ ig — Instagram CLI (agent reference)
 GLOBAL
   ig --json <cmd>        compact JSON output (env: IGCLI_JSON=1)
   ig --json --full <cmd> raw instagrapi models (env: IGCLI_FULL=1)
+  ig --profile NAME      separate session per account (env: IGCLI_PROFILE)
   errors                 {"ok": false, "error": "..."} on stderr, exit 1
 
 REFS
   media ref  = post URL | shortcode | numeric pk
-  user ref   = @name | name | user id | profile URL
+  user ref   = @name | name | user id | profile URL | me
 
-AUTH       ig auth login | logout | status [--json]
+AUTH       ig auth login [--web|--sessionid X|--totp-seed B|--2fa-method M]
+                | logout | status        # prompt accepts app/SMS/backup codes,
+                                         # or Enter after in-app approval
 ACCOUNT    ig account info | edit | picture | set-private|set-public | security
-POST       ig post photo|video|reel PATH -c CAPTION [--tag u[:x,y]]
-                [--location NAME|lat,lng] [--at "YYYY-MM-DD HH:MM"]
-           ig post album PATHS... | story PATH [--mention u] [--link URL]
+POST       ig post photo|video|reel PATH -c CAP [--tag u:x,y]
+                [--location NAME|lat,lng|pk] [--music "song"]
+           ig post album PATHS... -c CAP [--location] [--music] 
+           ig post story PATH [-c TXT] [--mention u] [--link URL] [--hashtag t]
+                [--location p] [--poll "Q|A|B"] [--music "song"] [--duration 15]
+           ig post reshare REF [--background img] [-c txt]
+           ig post note "text" [--close-friends] [--music "song"] | note-delete
            ig post batch manifest.json [--delay N] [--dry-run]
-FEED       ig feed timeline|user [NAME]|reels [NAME]|liked|saved|collections
-                [-n COUNT] [--download -o DIR]
-STORY      ig story tray|list|view USER|download TARGET -o DIR|
-                viewers|like|unlike|delete PK
+QUEUE      ig post queue-add -t TYPE -p FILE --at "YYYY-MM-DD HH:MM" [opts]
+           ig post queue | queue-rm IDX...|--all | queue-run [--all]
+                # local scheduling (native --at is pro-accounts only); cron-friendly
+FEED       ig feed timeline|user [NAME]|reels [NAME]|liked|saved|collections|
+                explore|reels-explore [-n N] [--download -o DIR]
+STORY      ig story tray|list|view USER [--no-seen --inline]|download TGT -o DIR|
+                viewers|like|unlike|share USER --to u|delete PK
 DM         ig dm threads|read|send|send-photo|send-video|pending|approve|
                 search|seen
-           ig dm blast "text {user}" --to u [--file users.txt]
-                [--delay 60 --jitter 30 --limit 10] [--dry-run] [--resend]
+           ig dm blast "text {user}" --to u [--file f] [--delay --jitter
+                --limit --resend --dry-run]     # 1:1 threads, idempotent
+           ig dm watch REF -k trigger... -m "msg" [-r "comment reply"]...
+                [--poll SEC --resend --dry-run]  # comment→DM automation
+           ig dm auto -k "trigger=reply" [-m "fallback"] [--poll --dry-run]
+                                                     # inbox autoresponder
 USER       ig user info|followers|following|follow|unfollow|block|unblock|
-                remove-follower|requests|approve|decline|highlights|friendship
-MEDIA      ig media info|like|unlike|comment|comments|likers|save|unsave|
-                archive|unarchive|edit|pin|unpin|delete|download|url [--open]
-SEARCH     ig search users|hashtags|top|places|hashtag|tag
+                restrict|unrestrict|remove-follower|requests|approve|decline|
+                highlights|friendship|mute|unmute|pinned|unfollowers
+MEDIA      ig media info|url [--open]|view [--width N]|like|unlike|comment|
+                comments|comment-pin|-unpin|-delete|-like|likers|save|unsave|
+                archive|unarchive|edit|pin|unpin|delete|download|share --to u
+SEARCH     ig search users|hashtags|top|places|hashtag|tag|reels
 ACTIVITY   ig activity list
 
 NOTES
   - Session persists in ~/.config/igcli/ (env IGCLI_HOME). Login once.
-  - Batch ops accept repeated args: ig media like URL1 URL2 URL3
-  - dm blast sends 1:1 threads (dm send --to a --to b makes a GROUP thread);
-    it logs sent users in dm_sent.json and skips them on retry (--resend).
-  - Pacing matters: IG action-blocks aggressive automation. Keep delays.
+  - dm send --to a --to b = GROUP thread; dm blast = separate 1:1 threads.
+  - blast/watch/auto/queue-run keep state in ~/.config/igcli/*.json — reruns
+    skip processed items (--resend overrides).
+  - Broken upstream: hard block (→restrict), keyword media search (→explore),
+    native --at (→local queue). Re-login fixes login_required/challenge errors.
+  - Pacing: keep blast --limit ≤50/day, --delay ≥60s. FeedbackRequired = stop.
 """
 
 
