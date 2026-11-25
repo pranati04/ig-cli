@@ -193,7 +193,7 @@ def _manual_bloks_2fa(cl, exc, totp_seed: Optional[str], method_pref: Optional[s
         if is_backup:
             code = cl._normalize_backup_code(code)
             cl.bloks_two_step_verification_enter_backup_code(context)
-            challenge = "backup_code"
+            challenge = "backup_codes"
         else:
             challenge = method
         result = cl.bloks_two_step_verification_verify_code(context, code, challenge=challenge)
