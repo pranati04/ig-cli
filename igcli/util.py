@@ -64,13 +64,53 @@ def parse_usertags(cl: IgClient, tags: list[str]) -> list[Usertag]:
     return usertags
 
 
+def _geocode(name: str):
+    """Place name → (lat, lng) via OpenStreetMap Nominatim (no key needed)."""
+    import requests
+
+    resp = requests.get(
+        "https://nominatim.openstreetmap.org/search",
+        params={"q": name, "format": "json", "limit": 1},
+        headers={"User-Agent": "igcli/0.1"},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    results = resp.json()
+    if not results:
+        return None
+    return float(results[0]["lat"]), float(results[0]["lon"])
+
+
 def resolve_location(cl: IgClient, name: str):
-    """'lat,lng' → nearest location, otherwise search a place name."""
+    """Place name / 'lat,lng' / place pk → Location.
+
+    IG's name-search endpoint is degraded, so names are geocoded via OSM
+    then resolved through the working lat/lng endpoint.
+    """
     if re.fullmatch(r"\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*", name):
         lat, lng = (float(p) for p in name.split(","))
         found = cl.location_search(lat, lng)
+    elif name.isdigit():
+        found = [cl.location_search_pk(int(name))]
     else:
-        found = cl.location_search_name(name)
+        try:
+            found = cl.location_search_name(name)
+        except Exception:
+            found = []
+        if not found:
+            geo = _geocode(name)
+            if geo is None:
+                err(f"No location found for {name!r} (geocode failed).")
+                raise typer.Exit(1)
+            found = cl.location_search(*geo)
+            if found:
+                # prefer candidates whose name fuzzy-matches the query
+                q = name.casefold()
+                scored = sorted(
+                    found,
+                    key=lambda l: (0 if q.split()[0] in (l.name or "").casefold() else 1),
+                )
+                found = scored
     if not found:
         err(f"No location found for {name!r}.")
         raise typer.Exit(1)
