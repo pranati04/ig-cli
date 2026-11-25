@@ -91,8 +91,6 @@ def unfollow(usernames: list[str] = typer.Argument(...)):
     persist_session(cl)
 
 
-@app.command()
-@friendly_errors
 def _restrict(cl, uid: str, undo: bool = False):
     verb = "unrestrict" if undo else "restrict"
     return cl.private_request(
@@ -101,6 +99,8 @@ def _restrict(cl, uid: str, undo: bool = False):
     )
 
 
+@app.command()
+@friendly_errors
 def block(usernames: list[str] = typer.Argument(...)):
     """Block one or more users (falls back to restrict — soft block — if the
     hard-block endpoint 404s, which is currently broken upstream)."""
