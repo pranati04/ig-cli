@@ -442,7 +442,7 @@ def queue_list(clear_done: bool = typer.Option(False, "--clear-done", help="Drop
 @app.command(name="queue-rm")
 @friendly_errors
 def queue_remove(
-    indexes: List[int] = typer.Argument(..., help="Queue index(es) from `post queue`"),
+    indexes: List[int] = typer.Argument(None, help="Queue index(es) from `post queue`"),
     all_items: bool = typer.Option(False, "--all", help="Clear the entire queue"),
 ):
     """Remove item(s) from the queue — `ig post queue-rm 0 2` or `--all`."""
@@ -451,6 +451,10 @@ def queue_remove(
         _save_queue([])
         ok(f"Cleared {len(q)} item(s).")
         return
+    indexes = indexes or []
+    if not indexes:
+        err("Pass index(es) to remove, or --all. See `ig post queue`.")
+        raise typer.Exit(1)
     bad = [i for i in indexes if i < 0 or i >= len(q)]
     if bad:
         err(f"No queue item(s) at index {bad} — see `ig post queue`.")
