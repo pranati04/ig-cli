@@ -439,6 +439,28 @@ def queue_list(clear_done: bool = typer.Option(False, "--clear-done", help="Drop
         console.print(f"  [{i}] {status:8} {item['at']}  {item['type']:6} {Path(f).name}  {(item.get('caption') or '')[:30]}")
 
 
+@app.command(name="queue-rm")
+@friendly_errors
+def queue_remove(
+    indexes: List[int] = typer.Argument(..., help="Queue index(es) from `post queue`"),
+    all_items: bool = typer.Option(False, "--all", help="Clear the entire queue"),
+):
+    """Remove item(s) from the queue — `ig post queue-rm 0 2` or `--all`."""
+    q = _load_queue()
+    if all_items:
+        _save_queue([])
+        ok(f"Cleared {len(q)} item(s).")
+        return
+    bad = [i for i in indexes if i < 0 or i >= len(q)]
+    if bad:
+        err(f"No queue item(s) at index {bad} — see `ig post queue`.")
+        raise typer.Exit(1)
+    for i in sorted(set(indexes), reverse=True):
+        removed = q.pop(i)
+        ok(f"Removed [{i}] {removed['type']} @ {removed.get('at')}")
+    _save_queue(q)
+
+
 def _queue_due(item: dict) -> bool:
     if item.get("done"):
         return False
