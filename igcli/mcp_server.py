@@ -349,13 +349,16 @@ def ig(command: str) -> dict:
     Runs with --json; returns parsed JSON or raw stdout."""
     args = [sys.executable, "-m", "igcli", "--json", *command.split()]
     r = subprocess.run(args, capture_output=True, text=True, timeout=300)
-    if r.returncode != 0:
-        return {"ok": False, "error": (r.stderr or r.stdout).strip()[:500]}
     out = r.stdout.strip()
-    try:
-        return {"ok": True, "data": json.loads(out)}
-    except ValueError:
-        return {"ok": True, "data": out}
+    err = r.stderr.strip()
+    for blob in (out, err):
+        try:
+            return json.loads(blob)
+        except ValueError:
+            pass
+    if r.returncode != 0:
+        return {"ok": False, "error": (err or out)[:500]}
+    return {"ok": True, "data": out}
 
 
 def main() -> None:
