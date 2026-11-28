@@ -145,6 +145,16 @@ account info|edit [--name --bio --url]|picture {img}|set-private|set-public|secu
 activity list [-n N]
 ```
 
+## MCP server
+
+`ig-mcp` runs the CLI as an MCP server (stdio) — 24 typed tools
+(feed/media/story/user/dm/search) plus a generic `ig` tool that runs any
+command. Shares the CLI's session; configure a client with:
+
+```json
+{"mcpServers": {"igcli": {"command": "/path/to/.venv/bin/ig-mcp"}}}
+```
+
 ## Agent features
 
 - **`--json` everywhere** — slim schemas (~10× smaller than raw models)
