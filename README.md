@@ -16,16 +16,29 @@ prompt.
 ## Install
 
 ```bash
-python3 -m venv .venv
-./.venv/bin/pip install -e .
-./.venv/bin/ig --help
-
-# put `ig` on PATH
-ln -sf "$(pwd)/.venv/bin/ig" ~/.local/bin/ig
+# from source (until it's on PyPI)
+git clone https://github.com/pranati04/ig-cli.git && cd ig-cli
+python3 -m venv .venv && ./.venv/bin/pip install -e .
+ln -sf "$(pwd)/.venv/bin/ig" ~/.local/bin/ig     # put `ig` on PATH
+ig --help
 ```
 
-Deps: `instagrapi`, `typer`, `rich`, `pillow` (terminal image render),
-`moviepy` (story/reel music muxing; bundles ffmpeg via imageio-ffmpeg).
+Or with [pipx](https://pipx.pypa.io)/[uv](https://docs.astral.sh/uv/):
+
+```bash
+pipx install git+https://github.com/pranati04/ig-cli.git
+# uv tool install git+https://github.com/pranati04/ig-cli.git
+```
+
+**Music features** (`--music`) need extra video deps. Because moviepy's
+conservative `pillow<12` pin conflicts with instagrapi's `pillow>=13`
+requirement, install it the way instagrapi itself recommends:
+
+```bash
+pip install "igcli[music]" && pip install --no-deps "moviepy==2.2.1"
+```
+
+(Verified working — moviepy never touches the conflicting Pillow APIs.)
 
 ## Logging in
 
@@ -111,7 +124,7 @@ like {user|--pk id}  unlike  share {user|--pk id} --to u [--all]  delete {pk}
 
 ### `ig dm`
 ```
-threads [-n N]  read {tid|--user name}  send "t" --to u [--to u2 = group]
+threads [-n N]  read {tid | --user name}  send "t" --to u [--to u2 = group]
 send-photo/-video {file} --to u  pending  approve {tid}  search "q"  seen {tid} {mid}
 blast "msg {user}" --to u...|--file users.txt [--limit N --delay 60 --jitter 30
     --resend --log F --dry-run]                      # individual 1:1 DMs, idempotent
@@ -141,7 +154,7 @@ save  unsave  archive  unarchive  edit  pin  unpin  delete  download  share --to
 ### `ig search` / `ig account` / `ig activity`
 ```
 search users|hashtags|top|places {q}   search hashtag|tag {name}   search reels {q}
-account info|edit [--name --bio --url]|picture {img}|set-private|set-public|security
+account info|edit [--name --bio --url --email --phone]|picture {img}|set-private|set-public|security
 activity list [-n N]
 ```
 
@@ -152,8 +165,24 @@ activity list [-n N]
 command. Shares the CLI's session; configure a client with:
 
 ```json
-{"mcpServers": {"igcli": {"command": "/path/to/.venv/bin/ig-mcp"}}}
+{"mcpServers": {"igcli": {"command": "ig-mcp"}}}
 ```
+
+(use the absolute path to the venv's `ig-mcp` if it's not on the client's
+PATH — e.g. `"command": "/home/you/ig-cli/.venv/bin/ig-mcp"`)
+
+Agents can also run the CLI directly — `ig --json` output is
+newline-delimited JSON (one compact object per line/result).
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest          # 139 offline tests (mocked client — no IG account needed)
+ruff check      # lint incl. architecture gates in tests/test_architecture.py
+```
+
+CI runs both on Python 3.10/3.12/3.13.
 
 ## Agent features
 

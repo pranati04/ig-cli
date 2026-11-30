@@ -57,7 +57,7 @@ FEED       ig feed timeline|user [NAME]|reels [NAME]|liked|saved|collections|
                 explore|reels-explore [-n N] [--download -o DIR]
 STORY      ig story tray|list|view USER [--no-seen --inline]|download TGT -o DIR|
                 viewers|like|unlike|share USER --to u|delete PK
-DM         ig dm threads|read|send|send-photo|send-video|pending|approve|
+DM         ig dm threads|read [tid|--user u]|send|send-photo|send-video|pending|approve|
                 search|seen
            ig dm blast "text {user}" --to u [--file f] [--delay --jitter
                 --limit --resend --dry-run]     # 1:1 threads, idempotent

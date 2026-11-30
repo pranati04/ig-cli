@@ -12,3 +12,6 @@ dl/
 pic.png
 totp
 whatsapp
+
+# personal devin MCP config (machine-specific paths)
+.devin/mcp_config.local.json

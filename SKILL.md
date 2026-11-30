@@ -14,6 +14,7 @@ accounts).
 - **Always use `ig --json <cmd>`** — compact slim JSON (pk, url, user, caption,
   counts). `--full` = raw model dumps. `IGCLI_JSON=1` also works.
 - Errors: `{"ok": false, "error": "..."}` on stderr + exit 1.
+- stdout in --json mode is newline-delimited JSON (NDJSON) — parse line-by-line.
 - Refs: posts accept URL/shortcode/pk; users accept username (`me` = self).
 - `--dry-run` exists on every risky/bulk op — use it first.
 - `ig <group> <cmd> --help` for options; `ig agent-guide` = one-page cheat sheet.
@@ -85,7 +86,7 @@ ig user unfollowers                      # who unfollowed (snapshot diff)
 ### DMs
 ```bash
 ig --json dm threads -n 10               # inbox
-ig dm read <tid|--user name> -n 10
+ig dm read <tid> -n 10 | ig dm read --user <name>   # 1:1 thread lookup
 ig dm send "text" --to <user>            # 1:1  (--to a --to b = group)
 ig dm send-photo|send-video <file> --to <user>
 ig dm blast "hi {user}!" --file users.txt --limit 10 --delay 90 --jitter 45 --dry-run
