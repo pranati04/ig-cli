@@ -152,14 +152,10 @@ def share(
 ):
     """Share a story via DM — `ig story share <user> --to friend`."""
     cl = get_client()
-    if pk or target.isdigit():
-        pks = [target]
-    else:
-        stories = cl.user_stories(resolve_user_id(cl, target))
-        if not stories:
-            err(f"No active stories for {target}")
-            raise typer.Exit(1)
-        pks = [str(s.pk) for s in (stories if all_stories else stories[:1])]
+    pks = [target] if pk else story_pks_for(cl, target, all_stories=all_stories)
+    if not pks:
+        err(f"No active stories for {target}")
+        raise typer.Exit(1)
     uids = [(u, resolve_user_id(cl, u)) for u in to]
     sent, failed = 0, 0
     for name, uid in uids:

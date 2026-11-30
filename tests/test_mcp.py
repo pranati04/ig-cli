@@ -94,3 +94,32 @@ def test_parse_json_stream_ndjson():
 
 def test_parse_json_stream_garbage():
     assert m._parse_json_stream("not json at all") is None
+
+def test_story_share_partial_failure_reported(cl):
+    """Partial failure must not claim all recipients succeeded."""
+    story = SimpleNamespace(pk=888)
+    cl.user_stories.return_value = [story]
+
+    def resolve(cl_, u):
+        return 777 if u == "carol" else 999
+
+    def share(pk, user_ids=None, **kw):
+        if user_ids == [777]:
+            raise Exception("DMs not accepted")
+
+    cl.direct_story_share.side_effect = share
+    with patch.object(m, "_cl", return_value=cl),          patch.object(m, "persist_session"),          patch.object(m, "resolve_user_id", side_effect=lambda c, u: resolve(c, u)):
+        result = m.story_share("alice", ["bob", "carol"])
+    assert result["ok"]
+    assert result["data"]["shared_with"] == ["bob"]
+    assert result["data"]["failed"] == ["carol"]
+
+
+def test_story_share_all_fail_raises(cl):
+    story = SimpleNamespace(pk=888)
+    cl.user_stories.return_value = [story]
+    cl.direct_story_share.side_effect = Exception("nope")
+    with patch.object(m, "_cl", return_value=cl),          patch.object(m, "persist_session"),          patch.object(m, "resolve_user_id", return_value=999):
+        result = m.story_share("alice", ["bob"])
+    assert not result["ok"]
+

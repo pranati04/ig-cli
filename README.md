@@ -100,7 +100,8 @@ note "text"           [--close-friends] [--music "song"]
 note-delete           remove your active note [--yes]
 batch manifest.json   JSON manifest posting [--delay SEC] [--dry-run]
 queue-add             -t photo|video|reel|album|story -p file --at "YYYY-MM-DD HH:MM"
-                      [-c cap --location --tag --mention --link --hashtag]
+                      [-c cap --location --tag --mention --link --hashtag
+                       --poll "Q|A|B" --music "song"]   # poll/music = story+music types
 queue                 list queued items [--clear-done]
 queue-rm {idx}...     remove queued items [--all]
 queue-run             post everything due (idempotent; cron-friendly) [--all]

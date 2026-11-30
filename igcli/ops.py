@@ -10,7 +10,7 @@ from __future__ import annotations
 from instagrapi.extractors import extract_media_v1
 
 from .client import IgClient
-from .util import resolve_media_pk, resolve_user_id
+from .util import extract_medias, resolve_media_pk, resolve_user_id
 
 
 def timeline_medias(cl: IgClient, count: int) -> list:
@@ -54,13 +54,11 @@ def story_pks_for(cl: IgClient, target: str, all_stories: bool = True) -> list[s
 
 def explore_medias(cl: IgClient, count: int) -> list:
     """Explore-page posts as Media objects."""
-    from .util import extract_medias
-
     return extract_medias(cl.explore_page())[:count]
 
 
-def dm_messages_with_sender(thread, last) -> tuple:
-    """(username, full_name) of a DM's sender within its thread — for templating."""
+def dm_sender(thread, last) -> tuple:
+    """(username, full_name) of a message's sender within its thread — for templating."""
     sender = next(
         (u for u in getattr(thread, "users", []) if str(getattr(u, "pk", "")) == str(getattr(last, "user_id", ""))),
         None,

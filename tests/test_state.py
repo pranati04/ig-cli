@@ -35,7 +35,7 @@ def test_round_trip(tmp_path):
 
 
 def test_state_round_trip_by_name(tmp_path, monkeypatch):
-    monkeypatch.setattr("igcli.state.CONFIG_DIR", tmp_path)
+    monkeypatch.setattr("igcli.client.CONFIG_DIR", tmp_path)
     monkeypatch.delenv("IGCLI_PROFILE", raising=False)
     save_state("post_queue", [{"type": "photo"}])
     assert load_state("post_queue") == [{"type": "photo"}]

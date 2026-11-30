@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -81,3 +82,38 @@ def test_watch_resend_ignored_previously_sent(client, tmp_path):
 def test_read_requires_target():
     result = runner.invoke(app, ["dm", "read"])
     assert result.exit_code != 0
+
+def test_read_by_user(dm_patches):
+    """dm read --user resolves the user and finds the 1:1 thread."""
+    client, thread, _m, sender, _log = dm_patches
+    client.user_id_from_username.return_value = sender.pk
+    client.direct_messages.return_value = thread.messages
+    result = runner.invoke(app, ["dm", "read", "--user", "bob", "-n", "5"])
+    assert result.exit_code == 0, result.output
+    client.direct_messages.assert_called_once_with(int(thread.id), amount=5)
+
+
+def test_read_by_user_no_thread(dm_patches):
+    """No existing 1:1 thread → clean error, not a crash."""
+    client, _t, _m, sender, _log = dm_patches
+    client.user_id_from_username.return_value = sender.pk
+    client.direct_threads.return_value = []  # no threads at all
+    result = runner.invoke(app, ["dm", "read", "--user", "bob"])
+    assert result.exit_code == 1
+    assert "No existing 1:1 thread" in result.output
+
+
+def test_blast_uses_shared_templating(dm_patches, tmp_path):
+    """blast renders {user}/{name} through the canonical template op."""
+    client, _t, _m, _s, _log = dm_patches
+    client.user_info_by_username.return_value = SimpleNamespace(
+        pk=456, username="bob", full_name="Bob B"
+    )
+    sent_log = tmp_path / "sent.json"
+    result = runner.invoke(app, [
+        "dm", "blast", "hi {user} aka {name}", "--to", "bob",
+        "--delay", "20", "--jitter", "0", "--log", str(sent_log),
+    ])
+    assert result.exit_code == 0, result.output
+    client.direct_send.assert_called_once_with("hi bob aka Bob B", user_ids=[456])
+

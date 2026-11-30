@@ -13,16 +13,19 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .client import CONFIG_DIR, profile_suffix
+from . import client
 
 
 def state_path(name: str) -> Path:
     """Config-dir path for a named state file, isolated per profile.
 
+    Reads client.CONFIG_DIR dynamically (rather than binding it at import
+    time) so tests/launchers can redirect the config home after import.
+
     `name` is the stem without extension, e.g. "post_queue" or
     f"followers_{user}".
     """
-    return CONFIG_DIR / f"{name}{profile_suffix()}.json"
+    return client.CONFIG_DIR / f"{name}{client.profile_suffix()}.json"
 
 
 def load_json(path: Path, default: Any = None) -> Any:

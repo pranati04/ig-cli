@@ -11,6 +11,7 @@ import typer
 from instagrapi.exceptions import ClientError, FeedbackRequired, RateLimitError
 
 from ..client import friendly_errors, get_client, persist_session
+from ..ops import dm_sender, render_template
 from ..output import (
     console,
     dump_json,
@@ -262,7 +263,7 @@ def blast(
         ok(f"{len(targets)} recipient(s):")
         for t in targets:
             console.print(f"  @{t}")
-        sample = text.format(user=targets[0], name=targets[0])
+        sample = render_template(text, targets[0], targets[0])
         console.print(f"\nMessage preview:\n  {sample}")
         return
 
@@ -271,7 +272,7 @@ def blast(
     for i, uname in enumerate(targets):
         try:
             u = cl.user_info_by_username(uname)
-            rendered = text.format(user=u.username, name=u.full_name or u.username)
+            rendered = render_template(text, u.username, u.full_name or u.username)
             msg = cl.direct_send(rendered, user_ids=[int(u.pk)])
             sent += 1
             sent_log[uname.lower()] = {"user_id": str(u.pk), "message_id": str(msg.id)}
@@ -376,7 +377,7 @@ def watch(
             sent = 0
             for i, (u, c) in enumerate(hits):
                 try:
-                    rendered = text.format(user=u.username, name=u.full_name or u.username)
+                    rendered = render_template(text, u.username, u.full_name or u.username)
                     cl.direct_send(rendered, user_ids=[int(u.pk)])
                     sent += 1
                     already.add(str(u.pk))
@@ -385,8 +386,8 @@ def watch(
                     ok(f"[{i + 1}/{len(hits)}] DM sent to @{u.username}")
                     if reply:
                         try:
-                            rtext = random.choice(reply).format(
-                                user=u.username, name=u.full_name or u.username
+                            rtext = render_template(
+                                random.choice(reply), u.username, u.full_name or u.username
                             )
                             cl.media_comment(str(media_pk), rtext, replied_to_comment_id=int(c.pk))
                             ok(f"  ↳ replied to @{u.username}'s comment")
@@ -487,16 +488,8 @@ def auto(
             body = getattr(last, "text", "") or ""
             reply = pick_reply(body)
             tid = str(t.id)
-            sender = next(
-                (u for u in getattr(t, "users", []) if str(getattr(u, "pk", "")) == str(getattr(last, "user_id", ""))),
-                None,
-            )
-            if sender is None:
-                users = getattr(t, "users", [])
-                sender = users[0] if users else None
-            uname = getattr(sender, "username", "?") if sender else "?"
-            fname = (getattr(sender, "full_name", "") or uname) if sender else uname
-            rendered = reply.format(user=uname, name=fname) if reply else None
+            uname, fname = dm_sender(t, last)
+            rendered = render_template(reply, uname, fname) if reply else None
             if dry_run:
                 console.print(f"  @{uname}: '{body[:50]}' → '{(rendered or '<no match — skipped>')[:50]}'")
                 continue

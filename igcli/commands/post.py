@@ -404,6 +404,23 @@ def queue_add(
     if type_ not in {"photo", "video", "reel", "album", "story"}:
         err(f"Unknown type '{type_}' — photo|video|reel|album|story")
         raise typer.Exit(1)
+    if type_ == "album" and len(paths) < 2:
+        err("Album posts need 2+ files — repeat --path.")
+        raise typer.Exit(1)
+    if type_ != "album" and len(paths) != 1:
+        err(f"A {type_} post takes exactly one --path file.")
+        raise typer.Exit(1)
+    if music and type_ == "video":
+        err("Music is not supported on feed videos — use --type reel instead.")
+        raise typer.Exit(1)
+    if poll and type_ != "story":
+        err("--poll is a story sticker — it only applies to --type story.")
+        raise typer.Exit(1)
+    if poll:
+        parts = [p.strip() for p in poll.split("|")]
+        if len(parts) != 3 or not all(parts):
+            err("--poll must be 'Question|Opt A|Opt B' (exactly two options).")
+            raise typer.Exit(1)
     at_dt = parse_datetime(at)
     item = {
         "type": type_,

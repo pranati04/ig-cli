@@ -31,9 +31,6 @@ def test_no_cross_command_imports():
         tree = ast.parse(f.read_text())
         for node in _imports(tree):
             mod = node.module or ""
-            if mod.startswith(".") or mod.startswith(".."):
-                for alias in node.names:
-                    pass  # relative sibling import within commands checked below
             if "commands" in mod:
                 offenders.append((f.name, node.lineno, mod))
             # direct sibling import: 'from .feed import x' inside commands/
@@ -56,7 +53,8 @@ def test_mcp_does_not_import_commands():
 def test_no_function_body_infra_imports():
     """output/util/state/client must be imported at module top level."""
     offenders = []
-    for f in [*COMMANDS.glob("*.py"), IGCLI / "mcp_server.py"]:
+    root_modules = [f for f in IGCLI.glob("*.py") if f.name != "__init__.py"]
+    for f in [*COMMANDS.glob("*.py"), *root_modules]:
         if f.name == "__init__.py":
             continue
         tree = ast.parse(f.read_text())

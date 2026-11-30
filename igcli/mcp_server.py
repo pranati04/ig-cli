@@ -243,19 +243,21 @@ def story_share(username: str, to: list[str]) -> dict:
         pks = story_pks_for(cl, username, all_stories=False)
         if not pks:
             raise RuntimeError(f"No active stories for {username}")
-        uids = [resolve_user_id(cl, u) for u in to]
         # batch multi-user story share is broken upstream (403) — per-recipient
-        sent = 0
-        for uid in uids:
+        shared_with, failed = [], []
+        for u in to:
             try:
-                cl.direct_story_share(pks[0], user_ids=[uid])
-                sent += 1
+                cl.direct_story_share(pks[0], user_ids=[resolve_user_id(cl, u)])
+                shared_with.append(u)
             except Exception:
-                pass
+                failed.append(u)
         persist_session(cl)
-        if not sent:
+        if not shared_with:
             raise RuntimeError("All shares failed — story may not be reshareable")
-        return {"shared_with": to}
+        out = {"shared_with": shared_with}
+        if failed:
+            out["failed"] = failed
+        return out
     return _err(go)
 
 
