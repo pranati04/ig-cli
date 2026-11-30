@@ -13,6 +13,7 @@ from ..output import (
     console,
     dump_json,
     err,
+    esc,
     ok,
     print_or_json,
     slim_comment,
@@ -46,12 +47,12 @@ def info(ref: str = typer.Argument(..., help="Post URL, shortcode or pk"), as_js
     if want_json(as_json):
         dump_json(m, slim=slim_media)
         return
-    console.print(f"[bold]@{m.user.username}[/bold] — https://instagram.com/p/{m.code}/")
-    console.print(f"  pk/id     : {m.pk} / {m.id}")
-    console.print(f"  type      : {m.media_type} ({m.product_type or 'feed'})")
-    console.print(f"  taken_at  : {m.taken_at}")
-    console.print(f"  likes     : {m.like_count}   comments: {m.comment_count}   views: {m.view_count}")
-    console.print(f"  caption   : {m.caption_text}")
+    console.print(f"[bold]@{esc(m.user.username)}[/bold] — https://instagram.com/p/{esc(m.code)}/")
+    console.print(f"  pk/id     : {m.pk} / {m.id}", markup=False)
+    console.print(f"  type      : {m.media_type} ({m.product_type or 'feed'})", markup=False)
+    console.print(f"  taken_at  : {m.taken_at}", markup=False)
+    console.print(f"  likes     : {m.like_count}   comments: {m.comment_count}   views: {m.view_count}", markup=False)
+    console.print(f"  caption   : {m.caption_text}", markup=False)
 
 
 @app.command()
@@ -105,7 +106,7 @@ def list_comments(
         dump_json(comments, slim=slim_comment)
         return
     for c in comments:
-        console.print(f"{c.pk}  @{c.user.username}: {c.text}  (❤ {c.like_count})")
+        console.print(f"{c.pk}  @{c.user.username}: {c.text}  (❤ {c.like_count})", markup=False)
 
 
 @app.command(name="comment-pin")

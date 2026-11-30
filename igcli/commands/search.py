@@ -51,7 +51,7 @@ def hashtags(query: str = typer.Argument(...), as_json: bool = JsonOpt):
         dump_json(result)
         return
     for h in result:
-        console.print(f"#{h.name}  ({h.media_count} posts)")
+        console.print(f"#{h.name}  ({h.media_count} posts)", markup=False)
 
 
 @app.command()
@@ -81,7 +81,7 @@ def places(
         dump_json(result)
         return
     for loc in result:
-        console.print(f"{loc.pk}  {loc.name}  {loc.city or ''}  ({loc.lat},{loc.lng})")
+        console.print(f"{loc.pk}  {loc.name}  {loc.city or ''}  ({loc.lat},{loc.lng})", markup=False)
 
 
 @app.command()
@@ -132,4 +132,4 @@ def tag(
     if want_json(as_json):
         dump_json(h)
         return
-    console.print(f"#{h.name} — {h.media_count} posts")
+    console.print(f"#{h.name} — {h.media_count} posts", markup=False)

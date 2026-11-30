@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 import typer
 from instagrapi.types import (
@@ -18,9 +25,10 @@ from instagrapi.types import (
     UserShort,
 )
 
+from .. import output
 from ..client import friendly_errors, get_client, persist_session
 from ..output import console, err, info, ok
-from ..state import load_state, save_state
+from ..state import load_state, save_state, state_path
 from ..util import (
     is_video,
     parse_datetime,
@@ -121,7 +129,7 @@ def photo(
     if music:
         tr = _music_track(cl, music)
         media = cl.photo_upload_with_music(
-            path, read_caption(caption, caption_file), track=tr,
+            path, kw["caption"], track=tr,
             usertags=kw.get("usertags", []), location=kw.get("location"),
             schedule_at=kw.get("schedule_at"),
         )
@@ -171,7 +179,7 @@ def reel(
     if music:
         tr = _music_track(cl, music)
         media = cl.clip_upload_with_music(
-            path, read_caption(caption, caption_file), track=tr,
+            path, kw["caption"], track=tr,
             thumbnail=thumbnail,
             usertags=kw.get("usertags", []), location=kw.get("location"),
             product="music_in_feed",
@@ -199,7 +207,8 @@ def album(
     if music:
         tr = _music_track(cl, music)
         media = cl.album_upload_with_music(
-            paths, read_caption(caption, caption_file), track=tr,
+            paths, kw["caption"], track=tr,
+            usertags=kw.get("usertags", []),
             location=kw.get("location"), schedule_at=kw.get("schedule_at"),
         )
     else:
@@ -268,6 +277,8 @@ def batch(
     manifest: Path = typer.Argument(..., exists=True, help="JSON manifest file"),
     delay: int = typer.Option(5, "--delay", help="Seconds to wait between items"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Validate manifest only"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Continue on failure without prompting"),
+    stop_on_error: bool = typer.Option(False, "--stop-on-error", help="Abort immediately on the first failure"),
 ):
     """Post many items from a JSON manifest.
 
@@ -301,7 +312,7 @@ def batch(
     if dry_run:
         ok(f"Manifest OK — {len(items)} item(s).")
         for i, item in enumerate(items):
-            console.print(f"  {i}: {item['type']} {item.get('path') or item.get('paths')}")
+            console.print(f"  {i}: {item['type']} {item.get('path') or item.get('paths')}", markup=False)
         return
 
     cl = get_client()
@@ -311,9 +322,16 @@ def batch(
             m = _post_manifest_item(cl, base, item)
             if m is not None:
                 ok(f"  https://instagram.com/p/{m.code}/ (pk {m.pk})")
+        except typer.Exit as e:
+            if stop_on_error:
+                raise
+            if not yes and not output.JSON_MODE and sys.stdin.isatty() and not typer.confirm("Continue with remaining items?", default=True):
+                raise typer.Exit(e.exit_code or 1)
         except Exception as e:
             err(f"  item {i} failed: {e}")
-            if not typer.confirm("Continue with remaining items?", default=True):
+            if stop_on_error:
+                raise typer.Exit(1)
+            if not yes and not output.JSON_MODE and sys.stdin.isatty() and not typer.confirm("Continue with remaining items?", default=True):
                 raise typer.Exit(1)
         persist_session(cl)
         if i < len(items) - 1 and delay:
@@ -467,9 +485,21 @@ def queue_list(clear_done: bool = typer.Option(False, "--clear-done", help="Drop
         console.print("Queue is empty.")
         return
     for i, item in enumerate(q):
-        status = "✓ done" if item.get("done") else ("DUE" if _queue_due(item) else "waiting")
+        if item.get("done"):
+            status = "✓ done"
+        elif item.get("status") == "in_progress":
+            status = "running"
+        elif item.get("status") == "failed":
+            status = f"fail({item.get('attempts', 1)})"
+        elif _queue_due(item):
+            status = "DUE"
+        else:
+            status = "waiting"
         f = item.get("path") or ",".join(Path(p).name for p in item.get("paths", []))
-        console.print(f"  [{i}] {status:8} {item['at']}  {item['type']:6} {Path(f).name}  {(item.get('caption') or '')[:30]}")
+        console.print(
+            f"  [{i}] {status:8} {item['at']}  {item['type']:6} {Path(f).name}  {(item.get('caption') or '')[:30]}",
+            markup=False,
+        )
 
 
 @app.command(name="queue-rm")
@@ -498,8 +528,10 @@ def queue_remove(
     _save_queue(q)
 
 
-def _queue_due(item: dict) -> bool:
-    if item.get("done"):
+def _queue_due(item: dict, max_attempts: int = 3) -> bool:
+    if item.get("done") or item.get("status") == "in_progress":
+        return False
+    if max_attempts > 0 and item.get("attempts", 0) >= max_attempts:
         return False
     try:
         return datetime.fromisoformat(item["at"]).replace(tzinfo=None) <= datetime.now()
@@ -507,40 +539,90 @@ def _queue_due(item: dict) -> bool:
         return False
 
 
+@contextlib.contextmanager
+def _queue_lock():
+    """Exclusive non-blocking lock so overlapping cron runs never double-post."""
+    lock_path = state_path("post_queue").with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+")
+    acquired = False
+    try:
+        if fcntl is not None:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except BlockingIOError:
+                yield False
+                return
+        else:
+            acquired = True
+        yield True
+    finally:
+        if acquired and fcntl is not None:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        fh.close()
+
+
 @app.command(name="queue-run")
 @friendly_errors
 def queue_run(
     all_items: bool = typer.Option(False, "--all", help="Post everything, ignore schedule"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip per-item confirmation on failure"),
+    max_attempts: int = typer.Option(
+        3, "--max-attempts", help="Skip items that have failed this many times (0 = unlimited)"
+    ),
 ):
     """Post every queued item whose time has come (idempotent — done items skip).
 
     Designed for cron/launchd/agents: `*/15 * * * * ig post queue-run`.
+    Takes an exclusive file lock so overlapping cron runs never double-post,
+    marks items in_progress before uploading, and caps retries via --max-attempts.
     """
-    q = _load_queue()
-    due = [(i, it) for i, it in enumerate(q) if all_items or _queue_due(it)]
-    if not due:
-        ok("Nothing due.")
-        return
-    cl = get_client()
-    for idx, item in due:
-        info(f"posting queued {item['type']} (was scheduled {item.get('at')}) …")
-        try:
-            m = _post_manifest_item(cl, Path(item.get("base") or "."), item, native_schedule=False)
-            item["done"] = True
-            item["posted_at"] = datetime.now().isoformat(timespec="seconds")
-            if m is not None:
-                item["result"] = f"https://instagram.com/p/{m.code}/"
-                ok(f"  {item['result']}")
-        except Exception as e:
-            item.setdefault("errors", []).append(str(e)[:200])
-            err(f"  failed: {e}")
-            if not yes and not typer.confirm("Continue?", default=True):
+    with _queue_lock() as locked:
+        if not locked:
+            info("Another queue-run is already active — skipping.")
+            return
+        q = _load_queue()
+        due = [
+            (i, it)
+            for i, it in enumerate(q)
+            if (all_items and not it.get("done") and it.get("status") != "in_progress")
+            or _queue_due(it, max_attempts=max_attempts)
+        ]
+        if not due:
+            ok("Nothing due.")
+            return
+        cl = get_client()
+        for _idx, item in due:
+            info(f"posting queued {item['type']} (was scheduled {item.get('at')}) …")
+            item["status"] = "in_progress"
+            item["attempts"] = int(item.get("attempts", 0)) + 1
+            _save_queue(q)
+            try:
+                m = _post_manifest_item(cl, Path(item.get("base") or "."), item, native_schedule=False)
+                item["done"] = True
+                item["status"] = "done"
+                item["posted_at"] = datetime.now().isoformat(timespec="seconds")
+                if m is not None:
+                    item["result"] = f"https://instagram.com/p/{m.code}/"
+                    ok(f"  {item['result']}")
+            except typer.Exit as e:
+                item["status"] = "failed"
+                item.setdefault("errors", []).append(f"exit {e.exit_code}")
                 _save_queue(q)
-                raise typer.Exit(1)
-        _save_queue(q)
-        persist_session(cl)
-    ok("Queue run complete.")
+                if not yes and not output.JSON_MODE and sys.stdin.isatty() and not typer.confirm("Continue?", default=True):
+                    raise typer.Exit(e.exit_code or 1)
+            except Exception as e:
+                item["status"] = "failed"
+                item.setdefault("errors", []).append(str(e)[:200])
+                _save_queue(q)
+                err(f"  failed: {e}")
+                if not yes and not output.JSON_MODE and sys.stdin.isatty() and not typer.confirm("Continue?", default=True):
+                    raise typer.Exit(1)
+            _save_queue(q)
+            persist_session(cl)
+        ok("Queue run complete.")
 
 
 @app.command()

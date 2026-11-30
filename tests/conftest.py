@@ -7,6 +7,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import igcli.output as _output
+
+
+@pytest.fixture(autouse=True)
+def _reset_output_mode():
+    """Prevent --json / --full module globals from leaking between tests."""
+    _output.set_json_mode(False, False)
+    yield
+    _output.set_json_mode(False, False)
+
 
 @pytest.fixture()
 def fake_user():

@@ -49,3 +49,16 @@ def test_search_users_both_fail_clean_error(client):
     assert result.exit_code == 1
     assert "Both app and web search failed" in result.output
     assert "NameError" not in result.output
+
+
+def test_user_block_does_not_restrict_on_rate_limit(client):
+    """RateLimitError must not silently fall back to restrict."""
+    from instagrapi.exceptions import RateLimitError
+
+    client.user_id_from_username.return_value = 456
+    client.user_block.side_effect = RateLimitError("slow down")
+    with patch("igcli.commands.user.get_client", return_value=client), \
+         patch("igcli.commands.user.persist_session"):
+        result = runner.invoke(app, ["user", "block", "bob"])
+    assert result.exit_code == 1
+    client.private_request.assert_not_called()

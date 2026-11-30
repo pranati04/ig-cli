@@ -16,7 +16,7 @@ accounts).
 - Errors: `{"ok": false, "error": "..."}` on stderr + exit 1.
 - stdout in --json mode is newline-delimited JSON (NDJSON) — parse line-by-line.
 - Refs: posts accept URL/shortcode/pk; users accept username (`me` = self).
-- `--dry-run` exists on every risky/bulk op — use it first.
+- `--dry-run` exists on bulk automation ops (`dm blast`, `dm watch`, `dm auto`, `post batch`) — use it first.
 - `ig <group> <cmd> --help` for options; `ig agent-guide` = one-page cheat sheet.
 
 ## Auth

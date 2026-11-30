@@ -8,7 +8,7 @@ import typer
 
 from ..client import friendly_errors, get_client, persist_session
 from ..ops import story_pks_for
-from ..output import console, err, ok, print_or_json, slim_story, slim_user, story_table, user_table, want_json
+from ..output import console, err, esc, ok, print_or_json, slim_story, slim_user, story_table, user_table, want_json
 from ..util import resolve_user_id
 
 app = typer.Typer(help="Stories: tray, view, download, viewers, delete.", no_args_is_help=True)
@@ -30,7 +30,7 @@ def tray(as_json: bool = JsonOpt):
     for item in tray_items:
         u = item.get("user", {})
         count = len(item.get("items", []))
-        console.print(f"@{u.get('username')} — {count} item(s)")
+        console.print(f"@{u.get('username')} — {count} item(s)", markup=False)
 
 
 @app.command(name="list")
@@ -70,7 +70,7 @@ def view(
                 try:
                     show(str(url), width=width)
                 except Exception as e:
-                    console.print(f"[dim]story {s.pk}: could not render ({e})[/dim]")
+                    console.print(f"[dim]story {s.pk}: could not render ({esc(e)})[/dim]")
         return
     print_or_json(as_json, stories, story_table, slim=slim_story)
 

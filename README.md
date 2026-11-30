@@ -162,8 +162,9 @@ activity list [-n N]
 ## MCP server
 
 `ig-mcp` runs the CLI as an MCP server (stdio) — 24 typed tools
-(feed/media/story/user/dm/search) plus a generic `ig` tool that runs any
-command. Shares the CLI's session; configure a client with:
+(feed/media/story/user/dm/search) plus a generic `ig` tool (read-only by
+default to guard against prompt injection; set `IGCLI_MCP_ALLOW_WRITES=1`
+to enable write commands). Shares the CLI's session; configure a client with:
 
 ```json
 {"mcpServers": {"igcli": {"command": "ig-mcp"}}}
@@ -179,11 +180,11 @@ newline-delimited JSON (one compact object per line/result).
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 139 offline tests (mocked client — no IG account needed)
+pytest          # offline test suite (mocked client — no IG account needed)
 ruff check      # lint incl. architecture gates in tests/test_architecture.py
 ```
 
-CI runs both on Python 3.10/3.12/3.13.
+CI runs `pip check`, `ruff check`, and `pytest --cov` on Python 3.11, 3.12, and 3.13.
 
 ## Agent features
 

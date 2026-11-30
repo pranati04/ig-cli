@@ -64,6 +64,7 @@ def save_session(cl: IgClient) -> None:
     os.chmod(SESSION_FILE(), 0o600)
     meta = {"username": cl.username, "user_id": cl.user_id}
     META_FILE().write_text(json.dumps(meta, indent=2))
+    os.chmod(META_FILE(), 0o600)
 
 
 def session_meta() -> dict:
@@ -116,7 +117,7 @@ def friendly_errors(fn):
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except typer.Exit:
+        except (typer.Exit, typer.Abort, KeyboardInterrupt):
             raise
         except (LoginRequired, ReloginAttemptExceeded):
             err("Session expired or login required. Run `ig auth login`.")
@@ -149,6 +150,8 @@ def friendly_errors(fn):
                 err(str(e))
         except ClientError as e:
             err(f"Instagram error: {e}")
+        except Exception as e:
+            err(f"{type(e).__name__}: {e}")
         raise typer.Exit(1)
 
     return wrapper

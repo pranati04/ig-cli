@@ -29,4 +29,4 @@ def list_activity(
         text = args.get("text") or story.get("type", "?")
         links = " ".join(lnk.get("text", "") for lnk in args.get("links", []) if isinstance(lnk, dict))
         ts_s = ts.get("human_readable_timestamp") or ts.get("timestamp") or ""
-        console.print(f"{ts_s}  {text} {links}".strip())
+        console.print(f"{ts_s}  {text} {links}".strip(), markup=False)

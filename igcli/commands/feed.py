@@ -148,4 +148,4 @@ def collections(as_json: bool = JsonOpt):
         dump_json(cols, slim=lambda c: {"id": str(c.id), "name": c.name, "media_count": c.media_count})
         return
     for c in cols:
-        console.print(f"- {c.name} (id {c.id}, {c.media_count} items)")
+        console.print(f"- {c.name} (id {c.id}, {c.media_count} items)", markup=False)

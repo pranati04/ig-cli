@@ -97,3 +97,62 @@ def test_queue_add_rejects_poll_on_photo(queue_dir, tmp_path):
     result = runner.invoke(app, _add_args(img, type_="photo", poll="Q|A|B"))
     assert result.exit_code == 1
     assert "story" in result.output
+
+
+def test_photo_music_stdin_caption_not_lost(client, fake_media, tmp_path):
+    """Medium regression: `-c - --music` must not read stdin twice and lose caption."""
+    img = tmp_path / "pic.png"
+    img.write_bytes(b"\x89PNG")
+    client.search_music.return_value = [SimpleNamespace(title="Song", display_artist="Artist")]
+    client.photo_upload_with_music.return_value = fake_media
+    with patch("igcli.commands.post.get_client", return_value=client), \
+         patch("igcli.commands.post.persist_session"):
+        result = runner.invoke(
+            app, ["post", "photo", str(img), "-c", "-", "--music", "song"], input="hello from stdin\n"
+        )
+    assert result.exit_code == 0, result.output
+    assert client.photo_upload_with_music.call_args[0][1] == "hello from stdin"
+
+
+def test_queue_run_marks_in_progress_and_caps_attempts(queue_dir, client, tmp_path):
+    """High regression: queue-run tracks attempts, skips after max-attempts, never prompts in non-TTY."""
+    img = tmp_path / "pic.png"
+    img.write_bytes(b"x")
+    q_file = queue_dir / "post_queue.json"
+    q_file.write_text(json.dumps([{
+        "type": "photo",
+        "path": str(img),
+        "caption": "hi",
+        "at": "2020-01-01T00:00:00",
+        "base": str(tmp_path),
+        "done": False,
+    }]))
+    client.photo_upload.side_effect = RuntimeError("boom")
+    with patch("igcli.commands.post.get_client", return_value=client), \
+         patch("igcli.commands.post.persist_session"):
+        r1 = runner.invoke(app, ["post", "queue-run", "--max-attempts", "2"])
+        r2 = runner.invoke(app, ["post", "queue-run", "--max-attempts", "2"])
+        r3 = runner.invoke(app, ["post", "queue-run", "--max-attempts", "2"])
+    assert r1.exit_code == 0 and r2.exit_code == 0 and r3.exit_code == 0
+    assert client.photo_upload.call_count == 2  # 3rd run skipped at max_attempts=2
+    saved = json.loads(q_file.read_text())
+    assert saved[0]["attempts"] == 2
+    assert saved[0]["status"] == "failed"
+
+
+def test_queue_run_skips_when_locked(queue_dir, client, tmp_path):
+    """Overlapping cron runs must not double-post when lock is held."""
+    import fcntl
+
+    lock_file = queue_dir / "post_queue.lock"
+    fh = lock_file.open("a+")
+    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        with patch("igcli.commands.post.get_client", return_value=client):
+            result = runner.invoke(app, ["post", "queue-run"])
+        assert result.exit_code == 0
+        assert "already active" in result.output
+        client.photo_upload.assert_not_called()
+    finally:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        fh.close()

@@ -8,7 +8,7 @@ from typing import Optional
 import typer
 
 from ..client import friendly_errors, get_client, persist_session
-from ..output import console, dump_json, err, ok, want_json
+from ..output import console, dump_json, err, esc, ok, want_json
 
 app = typer.Typer(help="Your account: profile, privacy, security.", no_args_is_help=True)
 
@@ -23,11 +23,11 @@ def info(as_json: bool = typer.Option(False, "--json")):
     if want_json(as_json):
         dump_json(acc)
         return
-    console.print(f"[bold]@{acc.username}[/bold] — {acc.full_name}")
-    console.print(f"  bio   : {acc.biography}")
-    console.print(f"  url   : {acc.external_url or '-'}")
-    console.print(f"  email : {acc.email or '-'}")
-    console.print(f"  phone : {acc.phone_number or '-'}")
+    console.print(f"[bold]@{esc(acc.username)}[/bold] — {esc(acc.full_name)}")
+    console.print(f"  bio   : {acc.biography}", markup=False)
+    console.print(f"  url   : {acc.external_url or '-'}", markup=False)
+    console.print(f"  email : {acc.email or '-'}", markup=False)
+    console.print(f"  phone : {acc.phone_number or '-'}", markup=False)
 
 
 @app.command()

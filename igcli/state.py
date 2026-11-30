@@ -9,11 +9,18 @@ automation state. The default profile keeps the original unsuffixed names
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from . import client
+
+
+class StateCorruptError(RuntimeError):
+    """Raised when an existing state file cannot be parsed as JSON."""
 
 
 def state_path(name: str) -> Path:
@@ -29,19 +36,41 @@ def state_path(name: str) -> Path:
 
 
 def load_json(path: Path, default: Any = None) -> Any:
-    """Tolerant JSON read — missing/corrupt files yield `default`."""
+    """Read a JSON state file. Missing files return `default`; corrupt JSON raises
+    StateCorruptError so automation never silently resets its sent-log."""
     if default is None:
         default = {}
-    try:
-        return json.loads(Path(path).read_text())
-    except (ValueError, OSError):
+    p = Path(path)
+    if not p.exists():
         return default
+    try:
+        return json.loads(p.read_text())
+    except ValueError as e:
+        raise StateCorruptError(
+            f"Corrupt state file {p} ({e}). Fix or remove it before retrying."
+        ) from e
 
 
 def save_json(path: Path, data: Any) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2))
+    """Atomically write JSON with 0600 permissions (temp file + os.replace)."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, p)
+        if not hasattr(os, "fchmod"):
+            os.chmod(p, 0o600)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
 
 
 def load_state(name: str, default: Any = None) -> Any:

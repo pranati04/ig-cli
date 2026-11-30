@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 
-from igcli.state import load_json, load_state, save_json, save_state, state_path
+import pytest
+
+from igcli.state import StateCorruptError, load_json, load_state, save_json, save_state, state_path
 
 
 def test_profile_isolation(monkeypatch, tmp_path):
@@ -17,21 +21,24 @@ def test_profile_isolation(monkeypatch, tmp_path):
     assert p_work != p_default
 
 
-def test_corrupt_file_yields_default(tmp_path):
+def test_corrupt_file_raises_loudly(tmp_path):
     f = tmp_path / "bad.json"
     f.write_text("{not json")
-    assert load_json(f, {}) == {}
-    assert load_json(f, []) == []
+    with pytest.raises(StateCorruptError):
+        load_json(f, {})
 
 
 def test_missing_file_yields_default(tmp_path):
     assert load_json(tmp_path / "nope.json", {"a": 1}) == {"a": 1}
 
 
-def test_round_trip(tmp_path):
+def test_round_trip_and_permissions(tmp_path):
     f = tmp_path / "state.json"
     save_json(f, {"x": [1, 2]})
     assert load_json(f) == {"x": [1, 2]}
+    if os.name == "posix":
+        mode = stat.S_IMODE(f.stat().st_mode)
+        assert mode == 0o600
 
 
 def test_state_round_trip_by_name(tmp_path, monkeypatch):

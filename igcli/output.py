@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Callable, Iterable
 from typing import Any, Optional
 
 from rich.console import Console
+from rich.markup import escape as _rich_escape
 from rich.table import Table
 
 # IGCLI_CONSOLE_STDERR=1 redirects ALL console output to stderr — used by the
@@ -25,6 +27,19 @@ JSON_MODE = os.environ.get("IGCLI_JSON", "").lower() in {"1", "true", "yes"}
 FULL_MODE = os.environ.get("IGCLI_FULL", "").lower() in {"1", "true", "yes"}
 
 
+def esc(text: Any) -> str:
+    """Escape untrusted text before passing to Rich with markup enabled."""
+    return _rich_escape("" if text is None else str(text))
+
+
+def _write_json(payload: Any, *, stderr: bool = False) -> None:
+    """Write a single compact JSON line directly — never through Rich (which
+    wraps at terminal width and parses [tags] as markup)."""
+    stream = sys.stderr if (stderr or _ALL_STDERR) else sys.stdout
+    stream.write(json.dumps(payload, default=str, indent=None, ensure_ascii=False) + "\n")
+    stream.flush()
+
+
 def set_json_mode(json_mode: bool, full_mode: bool) -> None:
     global JSON_MODE, FULL_MODE
     JSON_MODE = json_mode
@@ -33,28 +48,28 @@ def set_json_mode(json_mode: bool, full_mode: bool) -> None:
 
 def ok(msg: str) -> None:
     if JSON_MODE:
-        console.print(json.dumps({"ok": True, "message": msg}, ensure_ascii=False))
+        _write_json({"ok": True, "message": msg})
     else:
-        console.print(f"[green]✓[/green] {msg}")
+        console.print(f"[green]✓[/green] {esc(msg)}")
 
 
 def info(msg: str) -> None:
     # progress chatter — must not corrupt stdout in machine/JSON mode
-    (err_console if JSON_MODE else console).print(msg)
+    (err_console if JSON_MODE else console).print(msg, markup=False)
 
 
 def err(msg: str) -> None:
     if JSON_MODE:
-        err_console.print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        _write_json({"ok": False, "error": msg}, stderr=True)
     else:
-        err_console.print(f"[red]✗[/red] {msg}")
+        err_console.print(f"[red]✗[/red] {esc(msg)}")
 
 
 def warn(msg: str) -> None:
     if JSON_MODE:
-        err_console.print(json.dumps({"warning": msg}, ensure_ascii=False))
+        _write_json({"warning": msg}, stderr=True)
     else:
-        err_console.print(f"[yellow]![/yellow] {msg}")
+        err_console.print(f"[yellow]![/yellow] {esc(msg)}")
 
 
 def to_dict(obj: Any) -> Any:
@@ -156,6 +171,9 @@ def slim_message(m) -> dict:
 
 
 def want_json(as_json: bool) -> bool:
+    global JSON_MODE
+    if as_json:
+        JSON_MODE = True
     return as_json or JSON_MODE
 
 
@@ -168,15 +186,13 @@ def _apply_slim(obj: Any, slim: Optional[Callable]) -> Any:
 
 
 def dump_json(obj: Any, slim: Optional[Callable] = None) -> None:
-    console.print(
-        json.dumps(_apply_slim(obj, slim), default=str, indent=None, ensure_ascii=False)
-    )
+    _write_json(_apply_slim(obj, slim))
 
 
 def print_or_json(
     as_json: bool, obj: Any, render, slim: Optional[Callable] = None
 ) -> None:
-    if as_json or JSON_MODE:
+    if want_json(as_json):
         dump_json(obj, slim=slim)
     else:
         render(obj)
@@ -192,12 +208,12 @@ def media_table(medias: Iterable[Any]) -> None:
     for m in medias:
         table.add_row(
             str(getattr(m, "pk", "")),
-            MEDIA_TYPES.get(getattr(m, "media_type", None), str(getattr(m, "product_type", "") or "?")),
-            f"@{getattr(getattr(m, 'user', None), 'username', '')}",
+            esc(MEDIA_TYPES.get(getattr(m, "media_type", None), str(getattr(m, "product_type", "") or "?"))),
+            f"@{esc(getattr(getattr(m, 'user', None), 'username', ''))}",
             str(getattr(m, "like_count", "")),
             str(getattr(m, "comment_count", "")),
             str(getattr(m, "taken_at", ""))[:10],
-            _caption_snippet(getattr(m, "caption_text", "")),
+            esc(_caption_snippet(getattr(m, "caption_text", ""))),
         )
     console.print(table)
 
@@ -207,8 +223,8 @@ def user_table(users: Iterable[Any]) -> None:
     for u in users:
         table.add_row(
             str(getattr(u, "pk", "")),
-            getattr(u, "username", ""),
-            getattr(u, "full_name", ""),
+            esc(getattr(u, "username", "")),
+            esc(getattr(u, "full_name", "")),
             "🔒" if getattr(u, "is_private", False) else "",
             "✔" if getattr(u, "is_verified", False) else "",
         )
@@ -222,8 +238,8 @@ def story_table(stories: Iterable[Any]) -> None:
         table.add_row(
             str(getattr(s, "pk", "")),
             "video" if getattr(s, "media_type", 1) == 2 else "photo",
-            f"@{getattr(getattr(s, 'user', None), 'username', '')}",
+            f"@{esc(getattr(getattr(s, 'user', None), 'username', ''))}",
             str(getattr(s, "taken_at", ""))[:16],
-            url,
+            esc(url),
         )
     console.print(table)

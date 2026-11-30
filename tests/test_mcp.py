@@ -66,19 +66,63 @@ def test_story_share_per_recipient(cl, fake_media):
         assert len(c.kwargs["user_ids"]) == 1
 
 
-def test_ig_tool_shlex_quoting():
-    """Quoted args with spaces must survive — command.split() broke them."""
+def test_ig_tool_blocks_writes_by_default(monkeypatch):
+    """Write commands are blocked by default to guard against prompt injection."""
+    monkeypatch.delenv("IGCLI_MCP_ALLOW_WRITES", raising=False)
+    result = m.ig('dm send "hello" --to bob')
+    assert result["ok"] is False
+    assert "IGCLI_MCP_ALLOW_WRITES" in result["error"]
+
+
+def test_ig_tool_read_only_allowed_with_devnull_stdin(monkeypatch):
+    """Read-only commands run with stdin=DEVNULL so they never touch MCP stdio."""
+    monkeypatch.delenv("IGCLI_MCP_ALLOW_WRITES", raising=False)
     captured = {}
 
     def fake_run(args, **kw):
         captured["args"] = args
+        captured["stdin"] = kw.get("stdin")
+        return subprocess.CompletedProcess(args, 0, stdout='{"ok": true}', stderr="")
+
+    with patch.object(m.subprocess, "run", side_effect=fake_run):
+        result = m.ig("feed explore -n 5")
+    assert result == {"ok": True}
+    assert captured["stdin"] is subprocess.DEVNULL
+
+
+def test_ig_tool_shlex_quoting(monkeypatch):
+    """Quoted args with spaces must survive when writes are opted in."""
+    monkeypatch.setenv("IGCLI_MCP_ALLOW_WRITES", "1")
+    captured = {}
+
+    def fake_run(args, **kw):
+        captured["args"] = args
+        captured["stdin"] = kw.get("stdin")
         return subprocess.CompletedProcess(args, 0, stdout='{"ok": true}', stderr="")
 
     with patch.object(m.subprocess, "run", side_effect=fake_run):
         result = m.ig('dm send "hello there friend" --to bob')
     assert result == {"ok": True}
+    assert captured["stdin"] is subprocess.DEVNULL
     assert '"hello' not in captured["args"]  # quotes consumed by shlex
     assert "hello there friend" in captured["args"]
+
+
+def test_media_like_partial_success_reported(cl):
+    """Partial failure in multi-target MCP writes must report both liked and failed."""
+    def like_fn(mid):
+        if mid == "222":
+            raise RuntimeError("not found")
+
+    cl.media_like.side_effect = like_fn
+    with patch.object(m, "_cl", return_value=cl), \
+         patch.object(m, "persist_session"), \
+         patch.object(m, "resolve_media_id", side_effect=lambda _c, r: r):
+        result = m.media_like(["111", "222"])
+    assert result["ok"] is True
+    assert result["data"]["liked"] == ["111"]
+    assert len(result["data"]["failed"]) == 1
+    assert result["data"]["failed"][0]["target"] == "222"
 
 
 def test_parse_json_stream_single():

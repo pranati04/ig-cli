@@ -7,6 +7,8 @@ objects; rendering and error translation are left to the interface layer.
 
 from __future__ import annotations
 
+import string
+
 from instagrapi.extractors import extract_media_v1
 
 from .client import IgClient
@@ -71,6 +73,22 @@ def dm_sender(thread, last) -> tuple:
     return uname, fname
 
 
+_ALLOWED_TEMPLATE_FIELDS = frozenset({"user", "name"})
+
+
+def validate_template(template: str) -> None:
+    """Validate a DM template string. Raises ValueError if syntax is invalid
+    or if any placeholder other than plain {user} / {name} is used."""
+    for _, field_name, format_spec, conversion in string.Formatter().parse(template):
+        if field_name is None:
+            continue
+        if field_name not in _ALLOWED_TEMPLATE_FIELDS or format_spec or conversion:
+            raise ValueError(
+                f"Bad template placeholder '{{{field_name}}}' — only {{user}} and {{name}} are supported."
+            )
+
+
 def render_template(template: str, username: str, full_name: str) -> str:
     """The one canonical {user}/{name} substitution used by all DM automation."""
+    validate_template(template)
     return template.format(user=username, name=full_name)

@@ -139,29 +139,43 @@ def media_info(ref: str) -> dict:
     return _err(go)
 
 
+def _batch(items: list[str], fn, key: str) -> dict:
+    """Run a per-target write op and preserve partial-success info on failure."""
+    done, failed = [], []
+    for item in items:
+        try:
+            done.append(fn(item))
+        except Exception as e:
+            failed.append({"target": item, "error": str(e)})
+    out: dict = {key: done}
+    if failed:
+        out["failed"] = failed
+    return out
+
+
 @server.tool()
 def media_like(refs: list[str]) -> dict:
-    """Like post(s)."""
+    """Like post(s). Reports partial success under 'liked' / 'failed'."""
     def go():
         cl = _cl()
-        done = [str(resolve_media_id(cl, r)) for r in refs]
-        for mid in done:
-            cl.media_like(mid)
+        res = _batch(refs, lambda r: (mid := str(resolve_media_id(cl, r)), cl.media_like(mid))[0], "liked")
         persist_session(cl)
-        return {"liked": done}
+        if not res["liked"] and res.get("failed"):
+            raise RuntimeError(res["failed"][0]["error"])
+        return res
     return _err(go)
 
 
 @server.tool()
 def media_unlike(refs: list[str]) -> dict:
-    """Unlike post(s)."""
+    """Unlike post(s). Reports partial success under 'unliked' / 'failed'."""
     def go():
         cl = _cl()
-        done = [str(resolve_media_id(cl, r)) for r in refs]
-        for mid in done:
-            cl.media_unlike(mid)
+        res = _batch(refs, lambda r: (mid := str(resolve_media_id(cl, r)), cl.media_unlike(mid))[0], "unliked")
         persist_session(cl)
-        return {"unliked": done}
+        if not res["unliked"] and res.get("failed"):
+            raise RuntimeError(res["failed"][0]["error"])
+        return res
     return _err(go)
 
 
@@ -276,25 +290,27 @@ def user_info(username: str = "me") -> dict:
 
 @server.tool()
 def user_follow(usernames: list[str]) -> dict:
-    """Follow user(s)."""
+    """Follow user(s). Reports partial success under 'followed' / 'failed'."""
     def go():
         cl = _cl()
-        for n in usernames:
-            cl.user_follow(resolve_user_id(cl, n))
+        res = _batch(usernames, lambda n: (cl.user_follow(resolve_user_id(cl, n)), n)[1], "followed")
         persist_session(cl)
-        return {"followed": usernames}
+        if not res["followed"] and res.get("failed"):
+            raise RuntimeError(res["failed"][0]["error"])
+        return res
     return _err(go)
 
 
 @server.tool()
 def user_unfollow(usernames: list[str]) -> dict:
-    """Unfollow user(s)."""
+    """Unfollow user(s). Reports partial success under 'unfollowed' / 'failed'."""
     def go():
         cl = _cl()
-        for n in usernames:
-            cl.user_unfollow(resolve_user_id(cl, n))
+        res = _batch(usernames, lambda n: (cl.user_unfollow(resolve_user_id(cl, n)), n)[1], "unfollowed")
         persist_session(cl)
-        return {"unfollowed": usernames}
+        if not res["unfollowed"] and res.get("failed"):
+            raise RuntimeError(res["failed"][0]["error"])
+        return res
     return _err(go)
 
 
@@ -367,18 +383,74 @@ def _parse_json_stream(blob: str):
     return None
 
 
+_READ_ONLY_TOP = {"agent-guide", "--help", "-h", "--version"}
+_READ_ONLY_COMMANDS: dict[str, set[str]] = {
+    "auth": {"status"},
+    "account": {"info", "security"},
+    "feed": {"timeline", "user", "reels", "liked", "saved", "collections", "explore", "reels-explore"},
+    "story": {"tray", "list", "view", "viewers"},
+    "dm": {"threads", "read", "pending", "search"},
+    "user": {"info", "followers", "following", "requests", "highlights", "friendship", "pinned", "unfollowers"},
+    "media": {"info", "view", "comments", "likers"},
+    "search": {"users", "hashtags", "top", "places", "hashtag", "reels", "tag"},
+    "activity": {"list"},
+    "post": {"queue"},
+}
+
+
+def _is_read_only_command(parts: list[str]) -> bool:
+    """Return True if parsed CLI args represent a read-only / help command."""
+    if "--help" in parts or "-h" in parts:
+        return True
+    # Strip leading global options (--json, --full, --profile/-p <val>)
+    i = 0
+    while i < len(parts):
+        tok = parts[i]
+        if tok in {"--json", "--full"}:
+            i += 1
+        elif tok in {"--profile", "-p"}:
+            i += 2
+        elif tok.startswith("--profile="):
+            i += 1
+        else:
+            break
+    rest = parts[i:]
+    if not rest:
+        return True
+    if rest[0] in _READ_ONLY_TOP:
+        return True
+    return len(rest) >= 2 and rest[1] in _READ_ONLY_COMMANDS.get(rest[0], set())
+
+
 @server.tool()
 def ig(command: str) -> dict:
-    """Run ANY igcli command, e.g. 'feed explore -n 5' or 'user unfollowers'.
-    Runs with --json; returns parsed JSON (single doc or NDJSON stream)."""
+    """Run an igcli command, e.g. 'feed explore -n 5' or 'user unfollowers'.
+    Runs with --json; returns parsed JSON (single doc or NDJSON stream).
+    Read-only commands are allowed by default; set IGCLI_MCP_ALLOW_WRITES=1
+    to allow write/mutating commands."""
     try:
         parts = shlex.split(command)
     except ValueError as e:
         return {"ok": False, "error": f"could not parse command: {e}"}
     if not parts:
         return {"ok": False, "error": "empty command"}
+    allow_writes = os.environ.get("IGCLI_MCP_ALLOW_WRITES", "").lower() in {"1", "true", "yes"}
+    if not allow_writes and not _is_read_only_command(parts):
+        return {
+            "ok": False,
+            "error": (
+                "Write commands are disabled in the MCP ig() tool by default to guard against "
+                "prompt injection. Set IGCLI_MCP_ALLOW_WRITES=1 to enable."
+            ),
+        }
     args = [sys.executable, "-m", "igcli", "--json", *parts]
-    r = subprocess.run(args, capture_output=True, text=True, timeout=300)
+    r = subprocess.run(
+        args,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
     out = r.stdout.strip()
     err = r.stderr.strip()
     for blob in (out, err):

@@ -97,7 +97,7 @@ def _prompt_2fa(cl, hint: str, totp_seed: Optional[str]) -> str:
         console.print(hint)
     if totp_seed:
         code = cl.totp_generate_code(totp_seed)
-        console.print(f"Generated TOTP code from --totp-seed: {code}")
+        console.print("Using generated TOTP code from --totp-seed.")
         return code
     return typer.prompt(
         "Two-factor code (authenticator app, SMS, or 8-digit backup code)"
@@ -181,7 +181,7 @@ def _manual_bloks_2fa(cl, exc, totp_seed: Optional[str], method_pref: Optional[s
 
     if totp_seed:
         code = cl.totp_generate_code(totp_seed)
-        console.print(f"Generated TOTP code from --totp-seed: {code}")
+        console.print("Using generated TOTP code from --totp-seed.")
     else:
         code = typer.prompt(
             "Two-factor code (app code, SMS, or 8-digit backup — or press Enter if you approved in-app)",
@@ -263,7 +263,8 @@ def login(
         try:
             cl.login_by_sessionid(sessionid)
         except Exception as e:
-            err(f"Sessionid login failed: {e}")
+            msg = str(e).replace(sessionid, "<redacted>")
+            err(f"Sessionid login failed: {msg}")
             raise typer.Exit(1)
         save_session(cl)
         ok(f"Logged in as @{cl.username} via sessionid — session saved to {SESSION_FILE()}")

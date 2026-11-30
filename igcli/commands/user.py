@@ -5,12 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import typer
+from instagrapi.exceptions import ClientNotFoundError, FeedbackRequired, LoginRequired, RateLimitError
 
 from ..client import friendly_errors, get_client, persist_session
 from ..output import (
     console,
     dump_json,
     err,
+    esc,
     media_table,
     ok,
     print_or_json,
@@ -42,15 +44,15 @@ def info(username: str = typer.Argument("", help="Username (default: you)"), as_
     if want_json(as_json):
         dump_json(u, slim=slim_user)
         return
-    console.print(f"[bold]@{u.username}[/bold] — {u.full_name} {'✔' if u.is_verified else ''}")
-    console.print(f"  pk         : {u.pk}")
-    console.print(f"  posts      : {u.media_count}")
-    console.print(f"  followers  : {u.follower_count}")
-    console.print(f"  following  : {u.following_count}")
-    console.print(f"  private    : {u.is_private}")
-    console.print(f"  bio        : {u.biography}")
+    console.print(f"[bold]@{esc(u.username)}[/bold] — {esc(u.full_name)} {'✔' if u.is_verified else ''}")
+    console.print(f"  pk         : {u.pk}", markup=False)
+    console.print(f"  posts      : {u.media_count}", markup=False)
+    console.print(f"  followers  : {u.follower_count}", markup=False)
+    console.print(f"  following  : {u.following_count}", markup=False)
+    console.print(f"  private    : {u.is_private}", markup=False)
+    console.print(f"  bio        : {u.biography}", markup=False)
     if u.external_url:
-        console.print(f"  url        : {u.external_url}")
+        console.print(f"  url        : {u.external_url}", markup=False)
 
 
 @app.command()
@@ -122,14 +124,21 @@ def block(usernames: list[str] = typer.Argument(...)):
         try:
             cl.user_block(uid)
             ok(f"Blocked {name}")
-        except Exception:
-            try:
+        except (FeedbackRequired, RateLimitError, LoginRequired):
+            raise
+        except ClientNotFoundError:
+            _restrict(cl, uid)
+            warn(f"Hard-block endpoint is broken upstream — restricted @{name} instead "
+                 "(hides their comments, moves DMs to requests). `ig user unblock` clears it.")
+            ok(f"Restricted {name}")
+        except Exception as e:
+            if "404" in str(e):
                 _restrict(cl, uid)
                 warn(f"Hard-block endpoint is broken upstream — restricted @{name} instead "
                      "(hides their comments, moves DMs to requests). `ig user unblock` clears it.")
                 ok(f"Restricted {name}")
-            except Exception as e:
-                err(f"Could not block or restrict {name}: {e}")
+            else:
+                raise
     persist_session(cl)
 
 
@@ -236,7 +245,7 @@ def highlights(
         dump_json(hl)
         return
     for h in hl:
-        console.print(f"{h.pk}  {h.title}  ({h.media_count} items)")
+        console.print(f"{h.pk}  {h.title}  ({h.media_count} items)", markup=False)
 
 
 @app.command()
@@ -314,6 +323,7 @@ def unfollowers(
 
     First run just saves the baseline; later runs diff against it.
     """
+    want_json(as_json)
     cl = get_client()
     uid = resolve_user_id(cl, username)
     followers = cl.user_followers(uid)
@@ -335,12 +345,12 @@ def unfollowers(
     for pk in lost[:50]:
         try:
             u = cl.user_info(pk)
-            console.print(f"  [red]- @{u.username}[/red]")
+            console.print(f"  [red]- @{esc(u.username)}[/red]")
         except Exception:
-            console.print(f"  [red]- pk {pk}[/red]")
+            console.print(f"  [red]- pk {esc(pk)}[/red]")
     for pk in gained[:50]:
         try:
             u = cl.user_info(pk)
-            console.print(f"  [green]+ @{u.username}[/green]")
+            console.print(f"  [green]+ @{esc(u.username)}[/green]")
         except Exception:
-            console.print(f"  [green]+ pk {pk}[/green]")
+            console.print(f"  [green]+ pk {esc(pk)}[/green]")
