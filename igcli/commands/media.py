@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 import typer
 
 from ..client import friendly_errors, get_client, persist_session
+from ..ops import share_media_via_dm
 from ..output import (
-    want_json,
     console,
     dump_json,
     err,
@@ -19,14 +19,13 @@ from ..output import (
     slim_media,
     slim_user,
     user_table,
+    want_json,
 )
-from ..ops import share_media_via_dm
 from ..util import (
     download_media,
     media_urls,
     resolve_media_id,
     resolve_media_pk,
-    resolve_user_id,
 )
 
 app = typer.Typer(
@@ -57,7 +56,7 @@ def info(ref: str = typer.Argument(..., help="Post URL, shortcode or pk"), as_js
 
 @app.command()
 @friendly_errors
-def like(refs: List[str] = typer.Argument(...)):
+def like(refs: list[str] = typer.Argument(...)):
     """Like one or more posts."""
     cl = get_client()
     for r in refs:
@@ -68,7 +67,7 @@ def like(refs: List[str] = typer.Argument(...)):
 
 @app.command()
 @friendly_errors
-def unlike(refs: List[str] = typer.Argument(...)):
+def unlike(refs: list[str] = typer.Argument(...)):
     """Unlike one or more posts."""
     cl = get_client()
     for r in refs:
@@ -133,7 +132,7 @@ def comment_unpin(ref: str = typer.Argument(...), comment_pk: int = typer.Argume
 @friendly_errors
 def comment_delete(
     ref: str = typer.Argument(...),
-    comment_pks: List[int] = typer.Argument(..., help="Comment pk(s) to delete"),
+    comment_pks: list[int] = typer.Argument(..., help="Comment pk(s) to delete"),
 ):
     """Delete comments from one of your posts."""
     cl = get_client()
@@ -164,7 +163,7 @@ def likers(ref: str = typer.Argument(...), as_json: bool = JsonOpt):
 
 @app.command()
 @friendly_errors
-def save(refs: List[str] = typer.Argument(...), collection: Optional[int] = typer.Option(None, "--collection")):
+def save(refs: list[str] = typer.Argument(...), collection: Optional[int] = typer.Option(None, "--collection")):
     """Save posts (optionally to a collection pk)."""
     cl = get_client()
     for r in refs:
@@ -175,7 +174,7 @@ def save(refs: List[str] = typer.Argument(...), collection: Optional[int] = type
 
 @app.command()
 @friendly_errors
-def unsave(refs: List[str] = typer.Argument(...)):
+def unsave(refs: list[str] = typer.Argument(...)):
     """Remove posts from saved."""
     cl = get_client()
     for r in refs:
@@ -186,7 +185,7 @@ def unsave(refs: List[str] = typer.Argument(...)):
 
 @app.command()
 @friendly_errors
-def archive(refs: List[str] = typer.Argument(...)):
+def archive(refs: list[str] = typer.Argument(...)):
     """Archive your posts."""
     cl = get_client()
     for r in refs:
@@ -197,7 +196,7 @@ def archive(refs: List[str] = typer.Argument(...)):
 
 @app.command()
 @friendly_errors
-def unarchive(refs: List[str] = typer.Argument(...)):
+def unarchive(refs: list[str] = typer.Argument(...)):
     """Unarchive your posts."""
     cl = get_client()
     for r in refs:
@@ -273,7 +272,7 @@ def download(
 @friendly_errors
 def share(
     ref: str = typer.Argument(..., help="Post/reel URL, shortcode or pk"),
-    to: List[str] = typer.Option(..., "--to", "-t", help="Username(s) to share with"),
+    to: list[str] = typer.Option(..., "--to", "-t", help="Username(s) to share with"),
 ):
     """Share a post via DM to one or more users."""
     cl = get_client()

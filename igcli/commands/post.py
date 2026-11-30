@@ -6,7 +6,7 @@ import json
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 import typer
 from instagrapi.types import (
@@ -15,10 +15,11 @@ from instagrapi.types import (
     StoryLocation,
     StoryMention,
     StoryPoll,
+    UserShort,
 )
 
 from ..client import friendly_errors, get_client, persist_session
-from ..output import console, err, info, ok, warn
+from ..output import console, err, info, ok
 from ..state import load_state, save_state
 from ..util import (
     is_video,
@@ -26,9 +27,9 @@ from ..util import (
     parse_usertags,
     read_caption,
     resolve_location,
+    resolve_media_pk,
     resolve_user_id,
 )
-from instagrapi.types import UserShort
 
 app = typer.Typer(help="Publish photos, videos, reels, albums and stories.", no_args_is_help=True)
 
@@ -109,7 +110,7 @@ def photo(
     path: Path = typer.Argument(..., exists=True, help="Image file"),
     caption: str = CaptionOpt,
     caption_file: Optional[Path] = CaptionFileOpt,
-    tag: List[str] = TagOpt,
+    tag: list[str] = TagOpt,
     location: Optional[str] = LocationOpt,
     at: Optional[str] = AtOpt,
     music: Optional[str] = typer.Option(None, "--music", help="Attach a song (music photo post)"),
@@ -137,7 +138,7 @@ def video(
     caption: str = CaptionOpt,
     caption_file: Optional[Path] = CaptionFileOpt,
     thumbnail: Optional[Path] = typer.Option(None, "--thumbnail", exists=True),
-    tag: List[str] = TagOpt,
+    tag: list[str] = TagOpt,
     location: Optional[str] = LocationOpt,
     at: Optional[str] = AtOpt,
 ):
@@ -158,7 +159,7 @@ def reel(
     caption: str = CaptionOpt,
     caption_file: Optional[Path] = CaptionFileOpt,
     thumbnail: Optional[Path] = typer.Option(None, "--thumbnail", exists=True),
-    tag: List[str] = TagOpt,
+    tag: list[str] = TagOpt,
     location: Optional[str] = LocationOpt,
     music: Optional[str] = typer.Option(None, "--music", help="Song to attach, e.g. 'billie eilish birds'"),
 ):
@@ -184,10 +185,10 @@ def reel(
 @app.command()
 @friendly_errors
 def album(
-    paths: List[Path] = typer.Argument(..., exists=True, help="2+ image/video files"),
+    paths: list[Path] = typer.Argument(..., exists=True, help="2+ image/video files"),
     caption: str = CaptionOpt,
     caption_file: Optional[Path] = CaptionFileOpt,
-    tag: List[str] = TagOpt,
+    tag: list[str] = TagOpt,
     location: Optional[str] = LocationOpt,
     at: Optional[str] = AtOpt,
     music: Optional[str] = typer.Option(None, "--music", help="Attach a song (music carousel)"),
@@ -212,7 +213,7 @@ def album(
 def story(
     path: Path = typer.Argument(..., exists=True, help="Image or video file"),
     caption: str = CaptionOpt,
-    mention: List[str] = typer.Option([], "--mention", "-m", help="Mention a user (repeatable)"),
+    mention: list[str] = typer.Option([], "--mention", "-m", help="Mention a user (repeatable)"),
     link: Optional[str] = typer.Option(None, "--link", help="Add a link sticker URL"),
     hashtag: Optional[str] = typer.Option(None, "--hashtag", help="Add a hashtag sticker"),
     location: Optional[str] = typer.Option(None, "--location", "-l", help="Place name or 'lat,lng' sticker"),
@@ -383,12 +384,12 @@ def _save_queue(items: list) -> None:
 @friendly_errors
 def queue_add(
     type_: str = typer.Option(..., "--type", "-t", help="photo|video|reel|album|story"),
-    paths: List[Path] = typer.Option(..., "--path", "-p", exists=True, help="Media file (repeat for album)"),
+    paths: list[Path] = typer.Option(..., "--path", "-p", exists=True, help="Media file (repeat for album)"),
     at: str = typer.Option(..., "--at", help="Post at: 'YYYY-MM-DD HH:MM'"),
     caption: str = CaptionOpt,
     location: Optional[str] = LocationOpt,
-    tag: List[str] = TagOpt,
-    mention: List[str] = typer.Option([], "--mention", "-m", help="Story mention"),
+    tag: list[str] = TagOpt,
+    mention: list[str] = typer.Option([], "--mention", "-m", help="Story mention"),
     link: Optional[str] = typer.Option(None, "--link", help="Story link sticker"),
     hashtag: Optional[str] = typer.Option(None, "--hashtag", help="Story hashtag sticker"),
     poll: Optional[str] = typer.Option(None, "--poll", help="Story poll sticker: 'Question|Opt A|Opt B'"),
@@ -457,7 +458,7 @@ def queue_list(clear_done: bool = typer.Option(False, "--clear-done", help="Drop
 @app.command(name="queue-rm")
 @friendly_errors
 def queue_remove(
-    indexes: List[int] = typer.Argument(None, help="Queue index(es) from `post queue`"),
+    indexes: list[int] = typer.Argument(None, help="Queue index(es) from `post queue`"),
     all_items: bool = typer.Option(False, "--all", help="Clear the entire queue"),
 ):
     """Remove item(s) from the queue — `ig post queue-rm 0 2` or `--all`."""

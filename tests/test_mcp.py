@@ -1,0 +1,96 @@
+"""MCP server regression tests — the interface-drift defects."""
+
+from __future__ import annotations
+
+import subprocess
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+import igcli.mcp_server as m
+
+
+@pytest.fixture()
+def cl(client, fake_user, fake_media, dm_thread):
+    thread, _msg, _sender = dm_thread
+    client.account_info.return_value = fake_user
+    client.media_info.return_value = fake_media
+    client.direct_thread.return_value = thread
+    client.user_info.return_value = fake_user
+    return client
+
+
+def run(tool, *a, **kw):
+    return tool(*a, **kw)
+
+
+def test_dm_read_uses_messages(cl):
+    """Regression: DirectThread has .messages, not .items — always empty before."""
+    with patch.object(m, "_cl", return_value=cl), patch.object(m, "persist_session"):
+        result = m.dm_read("111")
+    assert result["ok"]
+    items = result["data"]["items"]
+    assert len(items) == 1
+    assert items[0]["text"] == "what's the price?"
+
+
+def test_media_download_resolves_media(cl, tmp_path):
+    """Regression: download_media needs a Media object, not the raw ref string."""
+    with patch.object(m, "_cl", return_value=cl), \
+         patch.object(m, "persist_session"), \
+         patch.object(m, "download_media", return_value=[]) as dl:
+        result = m.media_download("ABC", str(tmp_path))
+    assert result["ok"]
+    cl.media_info.assert_called_once()
+    assert dl.call_args[0][1] is cl.media_info.return_value
+
+
+def test_me_not_looked_up_literally(cl):
+    with patch.object(m, "_cl", return_value=cl), patch.object(m, "persist_session"):
+        result = m.user_info("me")
+    assert result["ok"]
+    cl.user_id_from_username.assert_not_called()
+
+
+def test_story_share_per_recipient(cl, fake_media):
+    story = SimpleNamespace(pk=888)
+    cl.user_stories.return_value = [story]
+    cl.user_id_from_username.return_value = 777
+    with patch.object(m, "_cl", return_value=cl), patch.object(m, "persist_session"):
+        result = m.story_share("alice", ["bob", "carol"])
+    assert result["ok"]
+    # one call per recipient, never a multi-user batch (broken upstream)
+    assert cl.direct_story_share.call_count == 2
+    for c in cl.direct_story_share.call_args_list:
+        assert len(c.kwargs["user_ids"]) == 1
+
+
+def test_ig_tool_shlex_quoting():
+    """Quoted args with spaces must survive — command.split() broke them."""
+    captured = {}
+
+    def fake_run(args, **kw):
+        captured["args"] = args
+        return subprocess.CompletedProcess(args, 0, stdout='{"ok": true}', stderr="")
+
+    with patch.object(m.subprocess, "run", side_effect=fake_run):
+        result = m.ig('dm send "hello there friend" --to bob')
+    assert result == {"ok": True}
+    assert '"hello' not in captured["args"]  # quotes consumed by shlex
+    assert "hello there friend" in captured["args"]
+
+
+def test_parse_json_stream_single():
+    assert m._parse_json_stream('{"ok": true}') == {"ok": True}
+
+
+def test_parse_json_stream_ndjson():
+    blob = '{"ok": true, "message": "a"}\n{"ok": true, "message": "b"}'
+    parsed = m._parse_json_stream(blob)
+    assert parsed["ok"] is True
+    assert len(parsed["results"]) == 2
+
+
+def test_parse_json_stream_garbage():
+    assert m._parse_json_stream("not json at all") is None

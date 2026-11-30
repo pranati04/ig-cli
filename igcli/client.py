@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import functools
 import json
+
+# Keep library logs from polluting CLI/JSON output.
+import logging
 import os
 from pathlib import Path
 
@@ -24,9 +27,6 @@ from instagrapi.exceptions import (
 from instagrapi.mixins.challenge import ChallengeChoice
 
 from .output import err
-
-# Keep library logs from polluting CLI/JSON output.
-import logging
 
 logging.getLogger("instagrapi").setLevel(logging.CRITICAL)
 logging.getLogger("private_request").setLevel(logging.CRITICAL)

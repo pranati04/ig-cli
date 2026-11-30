@@ -6,18 +6,19 @@ import typer
 
 from ..client import friendly_errors, get_client, persist_session
 from ..ops import search_users as search_users_op
-from ..util import extract_medias
 from ..output import (
-    want_json,
     console,
     dump_json,
+    err,
     media_table,
     print_or_json,
     slim_media,
     slim_user,
     user_table,
+    want_json,
     warn,
 )
+from ..util import extract_medias
 
 app = typer.Typer(help="Search users, hashtags, places and posts.", no_args_is_help=True)
 
@@ -94,10 +95,7 @@ def hashtag(
     """Browse posts under a hashtag."""
     cl = get_client()
     name = name.lstrip("#")
-    if recent:
-        medias = cl.hashtag_medias_recent(name, amount=count)
-    else:
-        medias = cl.hashtag_medias_top(name, amount=count)
+    medias = cl.hashtag_medias_recent(name, amount=count) if recent else cl.hashtag_medias_top(name, amount=count)
     persist_session(cl)
     print_or_json(as_json, medias, media_table, slim=slim_media)
 

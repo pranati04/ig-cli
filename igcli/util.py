@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-from instagrapi.types import Usertag, UserShort
+from instagrapi.types import UserShort, Usertag
 
 from .client import IgClient, session_meta
 from .output import err, warn
@@ -110,14 +110,14 @@ def resolve_location(cl: IgClient, name: str):
                 q = name.casefold()
                 scored = sorted(
                     found,
-                    key=lambda l: (0 if q.split()[0] in (l.name or "").casefold() else 1),
+                    key=lambda loc: (0 if q.split()[0] in (loc.name or "").casefold() else 1),
                 )
                 found = scored
     if not found:
         err(f"No location found for {name!r}.")
         raise typer.Exit(1)
     if len(found) > 1:
-        names = ", ".join(f"{l.name} ({l.city or '?'})" for l in found[:5])
+        names = ", ".join(f"{loc.name} ({loc.city or '?'})" for loc in found[:5])
         warn(f"Multiple locations match; using {found[0].name}. Others: {names}")
     return found[0]
 

@@ -44,7 +44,7 @@ AUTH       ig auth login [--web|--sessionid X|--totp-seed B|--2fa-method M]
 ACCOUNT    ig account info | edit | picture | set-private|set-public | security
 POST       ig post photo|video|reel PATH -c CAP [--tag u:x,y]
                 [--location NAME|lat,lng|pk] [--music "song"]
-           ig post album PATHS... -c CAP [--location] [--music] 
+           ig post album PATHS... -c CAP [--location] [--music]
            ig post story PATH [-c TXT] [--mention u] [--link URL] [--hashtag t]
                 [--location p] [--poll "Q|A|B"] [--music "song"] [--duration 15]
            ig post reshare REF [--background img] [-c txt]

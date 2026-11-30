@@ -5,14 +5,13 @@ from __future__ import annotations
 import random
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 import typer
 from instagrapi.exceptions import ClientError, FeedbackRequired, RateLimitError
 
 from ..client import friendly_errors, get_client, persist_session
 from ..output import (
-    want_json,
     console,
     dump_json,
     err,
@@ -22,9 +21,10 @@ from ..output import (
     slim_message,
     slim_thread,
     slim_user,
+    user_table,
+    want_json,
     warn,
 )
-from ..output import user_table
 from ..state import load_json, save_json, state_path
 from ..util import find_direct_thread, resolve_media_pk, resolve_user_id
 
@@ -94,7 +94,7 @@ def read(
 @friendly_errors
 def send(
     text: str = typer.Argument(..., help="Message text"),
-    to: List[str] = ToOpt,
+    to: list[str] = ToOpt,
     thread: Optional[int] = ThreadOpt,
 ):
     """Send a text DM to a user or existing thread.
@@ -119,7 +119,7 @@ def send(
 @friendly_errors
 def send_photo(
     path: Path = typer.Argument(..., exists=True),
-    to: List[str] = ToOpt,
+    to: list[str] = ToOpt,
     thread: Optional[int] = ThreadOpt,
 ):
     """Send a photo DM."""
@@ -139,7 +139,7 @@ def send_photo(
 @friendly_errors
 def send_video(
     path: Path = typer.Argument(..., exists=True),
-    to: List[str] = ToOpt,
+    to: list[str] = ToOpt,
     thread: Optional[int] = ThreadOpt,
 ):
     """Send a video DM."""
@@ -207,7 +207,7 @@ def blast(
         ...,
         help="Message text. {user} and {name} are substituted per recipient.",
     ),
-    to: List[str] = typer.Option([], "--to", "-u", help="Recipient username (repeatable)"),
+    to: list[str] = typer.Option([], "--to", "-u", help="Recipient username (repeatable)"),
     file: Optional[Path] = typer.Option(
         None, "--file", "-f", exists=True, help="File with one username per line"
     ),
@@ -296,7 +296,7 @@ def blast(
 @friendly_errors
 def watch(
     ref: str = typer.Argument(..., help="Your post: URL, shortcode or pk"),
-    trigger: List[str] = typer.Option(
+    trigger: list[str] = typer.Option(
         ..., "--trigger", "-k", help="Trigger word(s) — repeatable, matches ANY"
     ),
     text: str = typer.Option(
@@ -309,7 +309,7 @@ def watch(
     jitter: int = typer.Option(30, "--jitter", help="Random extra seconds"),
     poll: int = typer.Option(0, "--poll", help="Re-scan every N seconds (0 = run once)"),
     resend: bool = typer.Option(False, "--resend", help="Ignore the sent log"),
-    reply: List[str] = typer.Option(
+    reply: list[str] = typer.Option(
         [],
         "--reply",
         "-r",
@@ -412,7 +412,7 @@ def watch(
 @app.command()
 @friendly_errors
 def auto(
-    on: List[str] = typer.Option(
+    on: list[str] = typer.Option(
         [], "--on", "-k", help="Rule 'trigger=reply' (repeatable; first match wins)"
     ),
     fallback: Optional[str] = typer.Option(

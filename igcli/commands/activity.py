@@ -27,6 +27,6 @@ def list_activity(
         args = story.get("args", {})
         ts = (args.get("timestamp") or {})
         text = args.get("text") or story.get("type", "?")
-        links = " ".join(l.get("text", "") for l in args.get("links", []) if isinstance(l, dict))
+        links = " ".join(lnk.get("text", "") for lnk in args.get("links", []) if isinstance(lnk, dict))
         ts_s = ts.get("human_readable_timestamp") or ts.get("timestamp") or ""
         console.print(f"{ts_s}  {text} {links}".strip())

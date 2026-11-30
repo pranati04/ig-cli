@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 import typer
 
 from ..client import friendly_errors, get_client, persist_session
-from ..output import console, dump_json, err, media_table, ok, print_or_json, slim_media, slim_user, user_table, want_json, warn
+from ..output import (
+    console,
+    dump_json,
+    err,
+    media_table,
+    ok,
+    print_or_json,
+    slim_media,
+    slim_user,
+    user_table,
+    want_json,
+    warn,
+)
 from ..state import load_json, save_json, state_path
 from ..util import resolve_user_id, self_user_id
 
@@ -306,7 +317,7 @@ def unfollowers(
     cl = get_client()
     uid = resolve_user_id(cl, username)
     followers = cl.user_followers(uid)
-    pks = {str(p) for p in followers.keys()}
+    pks = {str(p) for p in followers}
     sf = snapshot_file or state_path(f"followers_{username.replace('@','')}")
     old = {} if rescan else load_json(sf)
     old_pks = set(old.get("pks", []))

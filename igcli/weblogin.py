@@ -9,7 +9,8 @@ it's the same endpoint the website itself uses. A successful login yields a
 from __future__ import annotations
 
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
+from typing import Optional
 
 import requests
 

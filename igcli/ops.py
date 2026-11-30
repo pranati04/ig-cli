@@ -7,8 +7,6 @@ objects; rendering and error translation are left to the interface layer.
 
 from __future__ import annotations
 
-from typing import Optional
-
 from instagrapi.extractors import extract_media_v1
 
 from .client import IgClient

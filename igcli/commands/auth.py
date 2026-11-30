@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import Optional
 
@@ -18,7 +19,7 @@ from ..client import (
     save_session,
     session_meta,
 )
-from ..output import console, dump_json, err, ok, warn, want_json
+from ..output import console, dump_json, err, ok, want_json, warn
 from ..weblogin import WebLoginError, WebTwoFactorRequired, web_login
 
 app = typer.Typer(help="Authentication: login, logout, status.", no_args_is_help=True)
@@ -58,10 +59,8 @@ def _deep_find(obj, keys, found=None, depth=0):
         for item in obj:
             _deep_find(item, keys, found, depth + 1)
     elif isinstance(obj, str) and obj[:1] in "{[":
-        try:
+        with contextlib.suppress(ValueError, TypeError):
             _deep_find(json.loads(obj), keys, found, depth + 1)
-        except (ValueError, TypeError):
-            pass
     return found
 
 
@@ -207,10 +206,8 @@ def _manual_bloks_2fa(cl, exc, totp_seed: Optional[str], method_pref: Optional[s
     cl.bloks_apply_login_response(result)
     import time
 
-    try:
+    with contextlib.suppress(Exception):
         cl.login_flow()
-    except Exception:
-        pass
     cl.last_login = time.time()
     return True
 

@@ -7,8 +7,8 @@ from pathlib import Path
 import typer
 
 from ..client import friendly_errors, get_client, persist_session
-from ..output import console, dump_json, media_table, ok, print_or_json, slim_media, warn, want_json
 from ..ops import timeline_medias
+from ..output import console, dump_json, media_table, ok, print_or_json, slim_media, want_json, warn
 from ..util import download_media, extract_medias, resolve_user_id, self_user_id
 
 app = typer.Typer(help="Browse feeds: timeline, user posts, reels, saved, liked.", no_args_is_help=True)

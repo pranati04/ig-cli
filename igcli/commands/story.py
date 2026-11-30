@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional
 
 import typer
 
@@ -147,7 +146,7 @@ def unlike(
 @friendly_errors
 def share(
     target: str = typer.Argument(..., help="Username whose story to share (or story pk with --pk)"),
-    to: List[str] = typer.Option(..., "--to", "-t", help="Username(s) to share with via DM"),
+    to: list[str] = typer.Option(..., "--to", "-t", help="Username(s) to share with via DM"),
     pk: bool = typer.Option(False, "--pk", help="Treat target as a story pk"),
     all_stories: bool = typer.Option(False, "--all", help="Share all their active stories (default: latest)"),
 ):
