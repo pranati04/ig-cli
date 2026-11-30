@@ -10,7 +10,7 @@ from typing import List, Optional
 import typer
 from instagrapi.exceptions import ClientError, FeedbackRequired, RateLimitError
 
-from ..client import CONFIG_DIR, friendly_errors, get_client, persist_session
+from ..client import friendly_errors, get_client, persist_session
 from ..output import (
     want_json,
     console,
@@ -24,7 +24,9 @@ from ..output import (
     slim_user,
     warn,
 )
-from ..util import resolve_user_id
+from ..output import user_table
+from ..state import load_json, save_json, state_path
+from ..util import find_direct_thread, resolve_media_pk, resolve_user_id
 
 app = typer.Typer(help="Direct messages: threads, read, send, pending.", no_args_is_help=True)
 
@@ -60,12 +62,22 @@ def threads(
 @app.command()
 @friendly_errors
 def read(
-    thread_id: int = typer.Argument(...),
+    thread_id: Optional[int] = typer.Argument(None, help="Thread id (or use --user)"),
+    user: Optional[str] = typer.Option(None, "--user", "-u", help="Read the 1:1 thread with this user"),
     count: int = typer.Option(20, "--count", "-n"),
     as_json: bool = JsonOpt,
 ):
-    """Read messages in a thread (newest first)."""
+    """Read messages in a thread (newest first) — by thread id or --user."""
     cl = get_client()
+    if user:
+        uid = resolve_user_id(cl, user)
+        thread_id = find_direct_thread(cl, uid)
+        if thread_id is None:
+            err(f"No existing 1:1 thread with {user} — send them a message first.")
+            raise typer.Exit(1)
+    if thread_id is None:
+        err("Pass a thread id or --user USERNAME.")
+        raise typer.Exit(1)
     msgs = cl.direct_messages(thread_id, amount=count)
     persist_session(cl)
     if want_json(as_json):
@@ -175,8 +187,6 @@ def search(query: str = typer.Argument(...), as_json: bool = JsonOpt):
     cl = get_client()
     users = cl.direct_search(query)
     persist_session(cl)
-    from ..output import user_table
-
     print_or_json(as_json, users, user_table, slim=slim_user)
 
 
@@ -205,10 +215,10 @@ def blast(
     jitter: int = typer.Option(30, "--jitter", help="Random extra seconds (0..jitter)"),
     limit: int = typer.Option(10, "--limit", help="Max recipients per run"),
     resend: bool = typer.Option(False, "--resend", help="Ignore the sent log and message again"),
-    log: Path = typer.Option(
-        CONFIG_DIR / "dm_sent.json",
+    log: Optional[Path] = typer.Option(
+        None,
         "--log",
-        help="Sent-log file; already-messaged users are skipped",
+        help="Sent-log file (default: profile-scoped dm_sent.json in the config dir)",
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview recipients + rendered text only"),
 ):
@@ -229,14 +239,8 @@ def blast(
             if ln.strip() and not ln.strip().startswith("#")
         ]
     targets = list(dict.fromkeys(targets))
-    import json as _json
-
-    sent_log = {}
-    if log.exists():
-        try:
-            sent_log = _json.loads(log.read_text())
-        except (ValueError, OSError):
-            pass
+    log = log or state_path("dm_sent")
+    sent_log = load_json(log)
     if not resend and sent_log:
         skipped = [t for t in targets if t.lower() in sent_log]
         if skipped:
@@ -271,11 +275,7 @@ def blast(
             msg = cl.direct_send(rendered, user_ids=[int(u.pk)])
             sent += 1
             sent_log[uname.lower()] = {"user_id": str(u.pk), "message_id": str(msg.id)}
-            try:
-                log.parent.mkdir(parents=True, exist_ok=True)
-                log.write_text(_json.dumps(sent_log, indent=2))
-            except OSError:
-                pass
+            save_json(log, sent_log)
             ok(f"[{i + 1}/{len(targets)}] @{uname} (msg {msg.id})")
         except (FeedbackRequired, RateLimitError):
             err(f"Instagram action-blocked the account after {sent} send(s). Stopping — wait before resuming.")
@@ -315,8 +315,8 @@ def watch(
         "-r",
         help="Reply to their comment (repeatable = random variant). {user}/{name} work",
     ),
-    log: Path = typer.Option(
-        CONFIG_DIR / "dm_watch_sent.json", "--log", help="Per-post sent log"
+    log: Optional[Path] = typer.Option(
+        None, "--log", help="Per-post sent log (default: profile-scoped dm_watch_sent.json)"
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show matched commenters, send nothing"),
 ):
@@ -326,16 +326,8 @@ def watch(
     sends --message to that commenter (once per user per post; reruns skip
     people already DMed). Use --poll to keep watching for new comments.
     """
-    from ..util import resolve_media_pk
-
-    import json as _json
-
-    sent_log = {}
-    if log.exists():
-        try:
-            sent_log = _json.loads(log.read_text())
-        except (ValueError, OSError):
-            pass
+    log = log or state_path("dm_watch_sent")
+    sent_log = load_json(log)
     for t in [text, *reply]:
         try:
             t.format(user="u", name="n")
@@ -346,7 +338,7 @@ def watch(
     cl = get_client()
     media_pk = resolve_media_pk(cl, ref)
     log_key = str(media_pk)
-    already = set(sent_log.get(log_key, []))
+    already = set() if resend else set(sent_log.get(log_key, []))
     me = str(cl.user_id)
     trigs = [t.casefold() for t in trigger]
 
@@ -389,8 +381,7 @@ def watch(
                     sent += 1
                     already.add(str(u.pk))
                     sent_log[log_key] = sorted(already)
-                    log.parent.mkdir(parents=True, exist_ok=True)
-                    log.write_text(_json.dumps(sent_log, indent=2))
+                    save_json(log, sent_log)
                     ok(f"[{i + 1}/{len(hits)}] DM sent to @{u.username}")
                     if reply:
                         try:
@@ -429,8 +420,8 @@ def auto(
     ),
     threads: int = typer.Option(20, "--threads", help="How many recent threads to check"),
     poll: int = typer.Option(0, "--poll", help="Re-check every N seconds (0 = run once)"),
-    log: Path = typer.Option(
-        CONFIG_DIR / "dm_auto_state.json", "--log", help="Per-thread last-replied state"
+    log: Optional[Path] = typer.Option(
+        None, "--log", help="Per-thread last-replied state (default: profile-scoped dm_auto_state.json)"
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be sent"),
 ):
@@ -440,8 +431,6 @@ def auto(
     log so reruns only handle genuinely new messages. Use --poll to keep it
     running. {user}/{name} are substituted in replies.
     """
-    import json as _json
-
     rules = []
     for r in on:
         if "=" not in r:
@@ -459,12 +448,8 @@ def auto(
             err(f"Bad template placeholder {e} — only {{user}} and {{name}} are supported.")
             raise typer.Exit(1)
 
-    state = {}
-    if log.exists():
-        try:
-            state = _json.loads(log.read_text())
-        except (ValueError, OSError):
-            pass
+    log = log or state_path("dm_auto_state")
+    state = load_json(log)
 
     cl = get_client()
     me = str(cl.user_id)
@@ -486,10 +471,10 @@ def auto(
             raise typer.Exit(1)
         new_msgs = []
         for t in thrs:
-            items = getattr(t, "items", None) or []
-            if not items:
+            messages = getattr(t, "messages", None) or []
+            if not messages:
                 continue
-            last = items[0]
+            last = messages[0]
             if str(getattr(last, "user_id", "")) == me:
                 continue
             tid = str(t.id)
@@ -502,15 +487,23 @@ def auto(
             body = getattr(last, "text", "") or ""
             reply = pick_reply(body)
             tid = str(t.id)
+            sender = next(
+                (u for u in getattr(t, "users", []) if str(getattr(u, "pk", "")) == str(getattr(last, "user_id", ""))),
+                None,
+            )
+            if sender is None:
+                users = getattr(t, "users", [])
+                sender = users[0] if users else None
+            uname = getattr(sender, "username", "?") if sender else "?"
+            fname = (getattr(sender, "full_name", "") or uname) if sender else uname
+            rendered = reply.format(user=uname, name=fname) if reply else None
             if dry_run:
-                who = getattr(t, "users", [None])[0]
-                uname = getattr(who, "username", "?") if who else "?"
-                console.print(f"  @{uname}: '{body[:50]}' → '{(reply or '<no match — skipped>')[:50]}'")
+                console.print(f"  @{uname}: '{body[:50]}' → '{(rendered or '<no match — skipped>')[:50]}'")
                 continue
-            if reply:
+            if rendered:
                 try:
-                    cl.direct_send(reply, thread_ids=[int(t.id)])
-                    ok(f"replied in thread {tid}")
+                    cl.direct_send(rendered, thread_ids=[int(t.id)])
+                    ok(f"replied to @{uname} in thread {tid}")
                 except (FeedbackRequired, RateLimitError):
                     err("Action-blocked — stopping.")
                     persist_session(cl)
@@ -519,10 +512,7 @@ def auto(
                     warn(f"thread {tid} reply failed: {e}")
                     continue
             state[tid] = str(last.id)
-            try:
-                log.write_text(_json.dumps(state, indent=2))
-            except OSError:
-                pass
+            save_json(log, state)
         persist_session(cl)
         if dry_run or not poll:
             return

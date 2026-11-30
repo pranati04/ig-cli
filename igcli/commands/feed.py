@@ -5,11 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import typer
-from instagrapi.extractors import extract_media_v1
 
 from ..client import friendly_errors, get_client, persist_session
 from ..output import console, dump_json, media_table, ok, print_or_json, slim_media, warn, want_json
-from ..util import download_media, resolve_user_id, self_user_id
+from ..ops import timeline_medias
+from ..util import download_media, extract_medias, resolve_user_id, self_user_id
 
 app = typer.Typer(help="Browse feeds: timeline, user posts, reels, saved, liked.", no_args_is_help=True)
 
@@ -49,13 +49,8 @@ def _bulk_download(cl, medias, out: Path) -> None:
 def timeline(count: int = typer.Option(20, "--count", "-n"), as_json: bool = JsonOpt):
     """Your home feed."""
     cl = get_client()
-    data = cl.get_timeline_feed()
+    medias = timeline_medias(cl, count)
     persist_session(cl)
-    medias = [
-        extract_media_v1(i["media_or_ad"])
-        for i in data.get("feed_items", [])
-        if "media_or_ad" in i
-    ][:count]
     print_or_json(as_json, medias, media_table, slim=slim_media)
 
 
@@ -121,27 +116,6 @@ def saved(
     print_or_json(as_json, medias, media_table, slim=slim_media)
 
 
-def _extract_medias(obj, out=None, depth=0):
-    """Pull Media objects out of nested explore/search responses."""
-    if out is None:
-        out = []
-    if depth > 10:
-        return out
-    if isinstance(obj, dict):
-        if ("media_or_ad" in obj or ("pk" in obj and "image_versions2" in obj)) and out is not None:
-            try:
-                out.append(extract_media_v1(obj.get("media_or_ad") or obj))
-                return out
-            except Exception:
-                pass
-        for v in obj.values():
-            _extract_medias(v, out, depth + 1)
-    elif isinstance(obj, list):
-        for v in obj:
-            _extract_medias(v, out, depth + 1)
-    return out
-
-
 @app.command()
 @friendly_errors
 def explore(count: int = typer.Option(12, "--count", "-n"), as_json: bool = JsonOpt):
@@ -149,7 +123,7 @@ def explore(count: int = typer.Option(12, "--count", "-n"), as_json: bool = Json
     cl = get_client()
     data = cl.explore_page()
     persist_session(cl)
-    medias = _extract_medias(data)[:count]
+    medias = extract_medias(data)[:count]
     print_or_json(as_json, medias, media_table, slim=slim_media)
 
 

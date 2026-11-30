@@ -7,8 +7,9 @@ from typing import Optional
 
 import typer
 
-from ..client import CONFIG_DIR, friendly_errors, get_client, persist_session
-from ..output import console, dump_json, err, ok, print_or_json, slim_user, user_table, want_json, warn
+from ..client import friendly_errors, get_client, persist_session
+from ..output import console, dump_json, err, media_table, ok, print_or_json, slim_media, slim_user, user_table, want_json, warn
+from ..state import load_json, save_json, state_path
 from ..util import resolve_user_id, self_user_id
 
 app = typer.Typer(help="Users: info, followers, follow/unfollow, requests.", no_args_is_help=True)
@@ -285,8 +286,6 @@ def pinned(username: str = typer.Argument("me"), as_json: bool = JsonOpt):
     cl = get_client()
     medias = cl.user_pinned_medias(resolve_user_id(cl, username))
     persist_session(cl)
-    from ..output import media_table, slim_media
-
     print_or_json(as_json, medias, media_table, slim=slim_media)
 
 
@@ -296,7 +295,7 @@ def unfollowers(
     username: str = typer.Argument("me", help="Account to diff (default: you)"),
     rescan: bool = typer.Option(False, "--rescan", help="Rebuild the baseline snapshot"),
     snapshot_file: Path = typer.Option(
-        None, "--file", help="Snapshot file (default: ~/.config/igcli/followers_<profile>.json)"
+        None, "--file", help="Snapshot file (default: profile-scoped followers_<user>.json in the config dir)"
     ),
     as_json: bool = JsonOpt,
 ):
@@ -304,22 +303,14 @@ def unfollowers(
 
     First run just saves the baseline; later runs diff against it.
     """
-    import json as _json
-
     cl = get_client()
     uid = resolve_user_id(cl, username)
     followers = cl.user_followers(uid)
     pks = {str(p) for p in followers.keys()}
-    sf = snapshot_file or CONFIG_DIR / f"followers_{username.replace('@','')}.json"
-    old = {}
-    if sf.exists() and not rescan:
-        try:
-            old = _json.loads(sf.read_text())
-        except (ValueError, OSError):
-            pass
+    sf = snapshot_file or state_path(f"followers_{username.replace('@','')}")
+    old = {} if rescan else load_json(sf)
     old_pks = set(old.get("pks", []))
-    sf.parent.mkdir(parents=True, exist_ok=True)
-    sf.write_text(_json.dumps({"user": username, "count": len(pks), "pks": sorted(pks)}, indent=2))
+    save_json(sf, {"user": username, "count": len(pks), "pks": sorted(pks)})
     persist_session(cl)
     if not old_pks:
         ok(f"Baseline saved — {len(pks)} followers. Run again later to see who unfollowed.")

@@ -11,15 +11,17 @@ import typer
 from instagrapi.types import Usertag, UserShort
 
 from .client import IgClient, session_meta
-from .output import err
+from .output import err, warn
 
 
 def resolve_user_id(cl: IgClient, username: str) -> int:
-    """Accept @username, a user id, or an instagram.com profile URL."""
-    name = username.strip().lstrip("@")
+    """Accept @username, a user id, an instagram.com profile URL, or 'me' (self)."""
+    name = (username or "").strip().lstrip("@")
     m = re.search(r"instagram\.com/([A-Za-z0-9_.]+)", name)
     if m:
         name = m.group(1)
+    if not name or name.casefold() == "me":
+        return self_user_id(cl)
     if name.isdigit():
         return int(name)
     return int(cl.user_id_from_username(name))
@@ -116,10 +118,7 @@ def resolve_location(cl: IgClient, name: str):
         raise typer.Exit(1)
     if len(found) > 1:
         names = ", ".join(f"{l.name} ({l.city or '?'})" for l in found[:5])
-        info_msg = f"Multiple locations match; using {found[0].name}. Others: {names}"
-        from .output import warn
-
-        warn(info_msg)
+        warn(f"Multiple locations match; using {found[0].name}. Others: {names}")
     return found[0]
 
 
@@ -178,3 +177,35 @@ def media_urls(m) -> list[str]:
         if u:
             urls.append(str(u))
     return urls
+
+
+def extract_medias(obj, out=None, depth=0) -> list:
+    """Pull Media objects out of nested explore/search responses."""
+    from instagrapi.extractors import extract_media_v1
+
+    if out is None:
+        out = []
+    if depth > 10:
+        return out
+    if isinstance(obj, dict):
+        if "media_or_ad" in obj or ("pk" in obj and "image_versions2" in obj):
+            try:
+                out.append(extract_media_v1(obj.get("media_or_ad") or obj))
+                return out
+            except Exception:
+                pass
+        for v in obj.values():
+            extract_medias(v, out, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            extract_medias(v, out, depth + 1)
+    return out
+
+
+def find_direct_thread(cl: IgClient, user_id: int) -> Optional[int]:
+    """Find the 1:1 DM thread with a user (None if there isn't one yet)."""
+    for t in cl.direct_threads(amount=100):
+        pks = [int(u.pk) for u in getattr(t, "users", [])]
+        if len(pks) == 1 and int(user_id) in pks:
+            return int(t.id)
+    return None

@@ -1,8 +1,9 @@
 """igcli as an MCP server — Instagram tools for AI agents.
 
-Typed tools wrap the common operations (direct instagrapi calls + igcli's
-slim serializers for low token cost). A generic `ig` tool escapes to any
-CLI command for everything else.
+Typed tools wrap the common operations. Both the CLI and these tools call
+the same implementations in `igcli.ops` / `igcli.util` — there is no
+duplicated business logic here. A generic `ig` tool escapes to any CLI
+command for everything else.
 
 Run:
     ig-mcp                    # stdio transport (MCP clients)
@@ -13,19 +14,26 @@ Session: uses the same ~/.config/igcli/session.json as the CLI —
 
 from __future__ import annotations
 
+# stdout is the MCP protocol channel — all console output must go to stderr.
+# This env var must be set BEFORE any igcli module is imported (output.py
+# reads it at import time).
+import os
+
+os.environ.setdefault("IGCLI_CONSOLE_STDERR", "1")
+
 import json
+import shlex
 import subprocess
 import sys
+from pathlib import Path
 from typing import Optional
 
 from mcp.server.mcpserver import MCPServer
 
-from .client import IgClient, SESSION_FILE, persist_session
-from .output import console
-
-# anything Rich prints must go to stderr — stdout is the protocol channel
-console.stderr = True
-from .output import slim_comment, slim_media, slim_story, slim_thread, slim_user
+from .client import IgClient, NotLoggedInError, load_client, persist_session
+from .ops import explore_medias, share_media_via_dm, story_pks_for, timeline_medias
+from .ops import search_users as search_users_op
+from .output import slim_comment, slim_media, slim_message, slim_story, slim_thread, slim_user
 from .util import download_media, resolve_media_id, resolve_media_pk, resolve_user_id
 
 server = MCPServer("igcli", instructions=(
@@ -36,14 +44,10 @@ server = MCPServer("igcli", instructions=(
 
 
 def _cl() -> IgClient:
-    sf = SESSION_FILE()
-    if not sf.exists():
-        raise RuntimeError("Not logged in — run `ig auth login` first.")
-    cl = IgClient()
-    cl.load_settings(sf)
-    if not cl.authorization_data.get("sessionid"):
-        raise RuntimeError("Saved session incomplete — run `ig auth login` again.")
-    return cl
+    try:
+        return load_client()
+    except NotLoggedInError as e:
+        raise RuntimeError(str(e))
 
 
 def _err(fn):
@@ -71,11 +75,9 @@ def auth_status() -> dict:
 def feed_timeline(count: int = 10) -> dict:
     """Your home feed."""
     def go():
-        from instagrapi.extractors import extract_media_v1
         cl = _cl()
-        data = cl.get_timeline_feed()
+        ms = timeline_medias(cl, count)
         persist_session(cl)
-        ms = [extract_media_v1(i["media_or_ad"]) for i in data.get("feed_items", []) if "media_or_ad" in i][:count]
         return {"media": [slim_media(m) for m in ms]}
     return _err(go)
 
@@ -117,9 +119,8 @@ def feed_reels_explore(count: int = 10) -> dict:
 def feed_explore(count: int = 12) -> dict:
     """Explore page posts."""
     def go():
-        from .commands.feed import _extract_medias
         cl = _cl()
-        ms = _extract_medias(cl.explore_page())[:count]
+        ms = explore_medias(cl, count)
         persist_session(cl)
         return {"media": [slim_media(m) for m in ms]}
     return _err(go)
@@ -190,9 +191,9 @@ def media_comments(ref: str, count: int = 20) -> dict:
 def media_download(ref: str, out_dir: str = "./ig-dl") -> dict:
     """Download photo/video/reel/album to a folder."""
     def go():
-        from pathlib import Path
         cl = _cl()
-        paths = download_media(cl, ref, Path(out_dir))
+        m = cl.media_info(resolve_media_pk(cl, ref))
+        paths = download_media(cl, m, Path(out_dir))
         persist_session(cl)
         return {"files": [str(p) for p in paths]}
     return _err(go)
@@ -203,12 +204,9 @@ def media_share(ref: str, to: list[str]) -> dict:
     """Share a post via DM to users."""
     def go():
         cl = _cl()
-        m = cl.media_info(resolve_media_pk(cl, ref))
-        uids = [resolve_user_id(cl, u) for u in to]
-        cl.direct_media_share(str(m.pk), user_ids=uids,
-                              media_type="video" if getattr(m, "media_type", 1) == 2 else "photo")
+        sent = share_media_via_dm(cl, ref, to)
         persist_session(cl)
-        return {"shared_with": to}
+        return {"shared_with": sent}
     return _err(go)
 
 
@@ -230,7 +228,7 @@ def story_like(username: str) -> dict:
     """Like ALL of a user's active stories."""
     def go():
         cl = _cl()
-        pks = [str(s.pk) for s in cl.user_stories(resolve_user_id(cl, username))]
+        pks = story_pks_for(cl, username)
         n = sum(1 for p in pks if cl.story_like(p))
         persist_session(cl)
         return {"liked": n}
@@ -242,12 +240,21 @@ def story_share(username: str, to: list[str]) -> dict:
     """Share a user's latest story via DM."""
     def go():
         cl = _cl()
-        stories = cl.user_stories(resolve_user_id(cl, username))
-        if not stories:
+        pks = story_pks_for(cl, username, all_stories=False)
+        if not pks:
             raise RuntimeError(f"No active stories for {username}")
         uids = [resolve_user_id(cl, u) for u in to]
-        cl.direct_story_share(str(stories[0].pk), user_ids=uids)
+        # batch multi-user story share is broken upstream (403) — per-recipient
+        sent = 0
+        for uid in uids:
+            try:
+                cl.direct_story_share(pks[0], user_ids=[uid])
+                sent += 1
+            except Exception:
+                pass
         persist_session(cl)
+        if not sent:
+            raise RuntimeError("All shares failed — story may not be reshareable")
         return {"shared_with": to}
     return _err(go)
 
@@ -319,9 +326,9 @@ def dm_read(thread_id: str, count: int = 10) -> dict:
     """Read messages from a thread."""
     def go():
         cl = _cl()
-        t = cl.direct_thread(thread_id, amount=count)
+        t = cl.direct_thread(int(thread_id), amount=count)
         persist_session(cl)
-        return {"items": [{"id": str(i.id), "user_id": str(i.user_id), "text": getattr(i, "text", "")} for i in (t.items or [])]}
+        return {"items": [slim_message(m) for m in (t.messages or [])]}
     return _err(go)
 
 
@@ -332,10 +339,7 @@ def search_users(query: str) -> dict:
     """Search users (falls back to web endpoint)."""
     def go():
         cl = _cl()
-        try:
-            r = cl.search_users(query)
-        except Exception:
-            r = cl.web_search_users(query)
+        r = search_users_op(cl, query)
         persist_session(cl)
         return {"users": [slim_user(u) for u in r]}
     return _err(go)
@@ -343,19 +347,43 @@ def search_users(query: str) -> dict:
 
 # ---- generic escape hatch ----
 
+def _parse_json_stream(blob: str):
+    """Parse stdout/stderr that is either one JSON doc or newline-delimited JSON."""
+    try:
+        return json.loads(blob)
+    except ValueError:
+        pass
+    lines = [ln for ln in blob.splitlines() if ln.strip()]
+    if lines:
+        try:
+            items = [json.loads(ln) for ln in lines]
+        except ValueError:
+            return None
+        if len(items) == 1:
+            return items[0]
+        return {"ok": all(i.get("ok", True) for i in items if isinstance(i, dict)), "results": items}
+    return None
+
+
 @server.tool()
 def ig(command: str) -> dict:
     """Run ANY igcli command, e.g. 'feed explore -n 5' or 'user unfollowers'.
-    Runs with --json; returns parsed JSON or raw stdout."""
-    args = [sys.executable, "-m", "igcli", "--json", *command.split()]
+    Runs with --json; returns parsed JSON (single doc or NDJSON stream)."""
+    try:
+        parts = shlex.split(command)
+    except ValueError as e:
+        return {"ok": False, "error": f"could not parse command: {e}"}
+    if not parts:
+        return {"ok": False, "error": "empty command"}
+    args = [sys.executable, "-m", "igcli", "--json", *parts]
     r = subprocess.run(args, capture_output=True, text=True, timeout=300)
     out = r.stdout.strip()
     err = r.stderr.strip()
     for blob in (out, err):
-        try:
-            return json.loads(blob)
-        except ValueError:
-            pass
+        if blob:
+            parsed = _parse_json_stream(blob)
+            if parsed is not None:
+                return parsed
     if r.returncode != 0:
         return {"ok": False, "error": (err or out)[:500]}
     return {"ok": True, "data": out}

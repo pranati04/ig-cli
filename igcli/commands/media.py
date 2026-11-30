@@ -20,6 +20,7 @@ from ..output import (
     slim_user,
     user_table,
 )
+from ..ops import share_media_via_dm
 from ..util import (
     download_media,
     media_urls,
@@ -213,8 +214,6 @@ def edit(
 ):
     """Edit your post's caption."""
     if caption is None:
-        from ..output import err
-
         err("Nothing to update — pass --caption.")
         raise typer.Exit(1)
     cl = get_client()
@@ -278,10 +277,7 @@ def share(
 ):
     """Share a post via DM to one or more users."""
     cl = get_client()
-    m = cl.media_info(resolve_media_pk(cl, ref))
-    uids = [resolve_user_id(cl, u) for u in to]
-    mtype = "video" if getattr(m, "media_type", 1) == 2 else "photo"
-    cl.direct_media_share(str(m.pk), user_ids=uids, media_type=mtype)
+    share_media_via_dm(cl, ref, to)
     persist_session(cl)
     ok(f"Shared {ref} with {', '.join(to)}")
 

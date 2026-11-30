@@ -19,6 +19,8 @@ from pathlib import Path
 import requests
 from PIL import Image
 
+from .output import console
+
 
 def image_from_url(url: str, timeout: int = 30) -> Image.Image:
     resp = requests.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
@@ -98,8 +100,6 @@ def render_image(img: Image.Image, width: int = 60) -> str:
 
 def show(url_or_path, width: int = 60) -> None:
     """Display an image — native protocol when available, ANSI fallback."""
-    from .output import console
-
     if str(url_or_path).startswith("http"):
         img = image_from_url(str(url_or_path))
     else:

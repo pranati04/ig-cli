@@ -17,8 +17,9 @@ from instagrapi.types import (
     StoryPoll,
 )
 
-from ..client import CONFIG_DIR, friendly_errors, get_client, persist_session
+from ..client import friendly_errors, get_client, persist_session
 from ..output import console, err, info, ok, warn
+from ..state import load_state, save_state
 from ..util import (
     is_video,
     parse_datetime,
@@ -98,7 +99,7 @@ def _music_track(cl, query: str):
         err(f"No music found for '{query}'")
         raise typer.Exit(1)
     tr = tracks[0]
-    console.print(f"[dim]music: {getattr(tr, 'title', '?')} — {getattr(tr, 'display_artist', '?')}[/dim]")
+    info(f"music: {getattr(tr, 'title', '?')} — {getattr(tr, 'display_artist', '?')}")
     return tr
 
 
@@ -118,7 +119,6 @@ def photo(
     kw = _common(cl, caption, caption_file, tag, location, at)
     if music:
         tr = _music_track(cl, music)
-        kw.pop("usertags", None)
         media = cl.photo_upload_with_music(
             path, read_caption(caption, caption_file), track=tr,
             usertags=kw.get("usertags", []), location=kw.get("location"),
@@ -168,12 +168,7 @@ def reel(
     if thumbnail:
         kw["thumbnail"] = thumbnail
     if music:
-        tracks = cl.search_music(music)
-        if not tracks:
-            err(f"No music found for '{music}'")
-            raise typer.Exit(1)
-        tr = tracks[0]
-        console.print(f"[dim]music: {getattr(tr,'title','?')} — {getattr(tr,'display_artist','?')}[/dim]")
+        tr = _music_track(cl, music)
         media = cl.clip_upload_with_music(
             path, read_caption(caption, caption_file), track=tr,
             thumbnail=thumbnail,
@@ -330,51 +325,65 @@ def _post_manifest_item(cl, base: Path, item: dict, native_schedule: bool = True
     t = item["type"]
     cap = item.get("caption", "")
     tags = parse_usertags(cl, item.get("tags", []))
-    loc = resolve_location(cl, item["location"]) if item.get("location") else None
+    # for stories the location is a sticker (handled in _story_extras), not a geo tag
+    loc = resolve_location(cl, item["location"]) if item.get("location") and t != "story" else None
     at = parse_datetime(item["at"]) if (native_schedule and item.get("at")) else None
+    tr = _music_track(cl, item["music"]) if item.get("music") else None
     if t == "photo":
+        if tr:
+            return cl.photo_upload_with_music(
+                base / item["path"], cap, track=tr, usertags=tags, location=loc, schedule_at=at,
+            )
         return cl.photo_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
     if t == "video":
+        if tr:
+            err("Music is not supported on feed videos — post as a reel instead.")
+            raise typer.Exit(1)
         return cl.video_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
     if t == "reel":
+        if tr:
+            return cl.clip_upload_with_music(
+                base / item["path"], cap, track=tr, usertags=tags, location=loc, product="music_in_feed",
+            )
         return cl.clip_upload(base / item["path"], cap, usertags=tags, location=loc)
     if t == "album":
-        return cl.album_upload([base / p for p in item["paths"]], cap, usertags=tags, location=loc, schedule_at=at)
-    extras = _story_extras(cl, item.get("mention", []), item.get("link"), item.get("hashtag"))
-    if is_video(base / item["path"]):
-        s = cl.video_upload_to_story(base / item["path"], cap, **extras)
+        paths = [base / p for p in item["paths"]]
+        if tr:
+            return cl.album_upload_with_music(paths, cap, track=tr, usertags=tags, location=loc, schedule_at=at)
+        return cl.album_upload(paths, cap, usertags=tags, location=loc, schedule_at=at)
+    extras = _story_extras(
+        cl, item.get("mention", []), item.get("link"), item.get("hashtag"),
+        item.get("location") if t == "story" else None, item.get("poll"),
+    )
+    path = base / item["path"]
+    if tr:
+        if is_video(path):
+            s = cl.video_upload_to_story_with_music(path, cap, track=tr, **extras)
+        else:
+            s = cl.photo_upload_to_story_with_music(
+                path, cap, track=tr, duration=float(item.get("duration", 15.0)), **extras
+            )
+    elif is_video(path):
+        s = cl.video_upload_to_story(path, cap, **extras)
     else:
-        s = cl.photo_upload_to_story(base / item["path"], cap, **extras)
+        s = cl.photo_upload_to_story(path, cap, **extras)
     ok(f"  story pk {s.pk}")
     return None
 
 
-QUEUE_FILE = CONFIG_DIR / "post_queue.json"
-
-
 def _load_queue() -> list:
-    import json as _json
-
-    if QUEUE_FILE.exists():
-        try:
-            return _json.loads(QUEUE_FILE.read_text())
-        except (ValueError, OSError):
-            pass
-    return []
+    return load_state("post_queue", [])
 
 
 def _save_queue(items: list) -> None:
-    import json as _json
-
-    QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    QUEUE_FILE.write_text(_json.dumps(items, indent=2))
+    save_state("post_queue", items)
 
 
 @app.command(name="queue-add")
 @friendly_errors
 def queue_add(
     type_: str = typer.Option(..., "--type", "-t", help="photo|video|reel|album|story"),
-    paths: List[Path] = typer.Option(..., "--path", "-p", help="Media file (repeat for album)"),
+    paths: List[Path] = typer.Option(..., "--path", "-p", exists=True, help="Media file (repeat for album)"),
     at: str = typer.Option(..., "--at", help="Post at: 'YYYY-MM-DD HH:MM'"),
     caption: str = CaptionOpt,
     location: Optional[str] = LocationOpt,
@@ -382,6 +391,8 @@ def queue_add(
     mention: List[str] = typer.Option([], "--mention", "-m", help="Story mention"),
     link: Optional[str] = typer.Option(None, "--link", help="Story link sticker"),
     hashtag: Optional[str] = typer.Option(None, "--hashtag", help="Story hashtag sticker"),
+    poll: Optional[str] = typer.Option(None, "--poll", help="Story poll sticker: 'Question|Opt A|Opt B'"),
+    music: Optional[str] = typer.Option(None, "--music", help="Attach a song (not available for video posts)"),
 ):
     """Queue a post for later — local scheduling (works on any account).
 
@@ -415,6 +426,10 @@ def queue_add(
         item["link"] = link
     if hashtag:
         item["hashtag"] = hashtag
+    if poll:
+        item["poll"] = poll
+    if music:
+        item["music"] = music
     q = _load_queue()
     q.append(item)
     _save_queue(q)
@@ -526,12 +541,7 @@ def note(
     cl = get_client()
     aud = NoteAudience.CLOSE_FRIENDS if close_friends else NoteAudience.MUTUAL_FOLLOWERS
     if music:
-        tracks = cl.search_music(music)
-        if not tracks:
-            err(f"No music found for '{music}'")
-            raise typer.Exit(1)
-        tr = tracks[0]
-        console.print(f"[dim]music: {getattr(tr,'title','?')} — {getattr(tr,'display_artist','?')}[/dim]")
+        tr = _music_track(cl, music)
         n = cl.create_music_note(tr, text, audience=aud)
     else:
         n = cl.create_note(text, audience=aud)

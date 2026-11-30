@@ -8,7 +8,8 @@ from typing import List, Optional
 import typer
 
 from ..client import friendly_errors, get_client, persist_session
-from ..output import console, err, ok, print_or_json, slim_story, slim_user, story_table, want_json
+from ..ops import story_pks_for
+from ..output import console, err, ok, print_or_json, slim_story, slim_user, story_table, user_table, want_json
 from ..util import resolve_user_id
 
 app = typer.Typer(help="Stories: tray, view, download, viewers, delete.", no_args_is_help=True)
@@ -108,8 +109,6 @@ def viewers(story_pk: int = typer.Argument(...), as_json: bool = JsonOpt):
     cl = get_client()
     viewers = cl.story_viewers(story_pk)
     persist_session(cl)
-    from ..output import user_table
-
     print_or_json(as_json, viewers, user_table, slim=slim_user)
 
 
@@ -121,7 +120,7 @@ def like(
 ):
     """Like stories — `ig story like <username>` likes all active stories."""
     cl = get_client()
-    pks = [target] if pk or target.isdigit() else [str(s.pk) for s in cl.user_stories(resolve_user_id(cl, target))]
+    pks = story_pks_for(cl, target) if not pk else [target]
     if not pks:
         err(f"No active stories for {target}")
         raise typer.Exit(1)
@@ -138,7 +137,7 @@ def unlike(
 ):
     """Unlike stories — `ig story unlike <username>` unlikes all active stories."""
     cl = get_client()
-    pks = [target] if pk or target.isdigit() else [str(s.pk) for s in cl.user_stories(resolve_user_id(cl, target))]
+    pks = story_pks_for(cl, target) if not pk else [target]
     n = sum(1 for p in pks if cl.story_unlike(str(p)))
     persist_session(cl)
     ok(f"Unliked {n} story(ies)")

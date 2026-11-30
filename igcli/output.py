@@ -9,7 +9,11 @@ from typing import Any, Callable, Iterable, Optional
 from rich.console import Console
 from rich.table import Table
 
-console = Console()
+# IGCLI_CONSOLE_STDERR=1 redirects ALL console output to stderr — used by the
+# MCP server, where stdout is the protocol channel and must stay clean.
+_ALL_STDERR = os.environ.get("IGCLI_CONSOLE_STDERR", "").lower() in {"1", "true", "yes"}
+
+console = Console(stderr=_ALL_STDERR)
 err_console = Console(stderr=True)
 
 MEDIA_TYPES = {1: "photo", 2: "video", 8: "album"}
@@ -34,7 +38,8 @@ def ok(msg: str) -> None:
 
 
 def info(msg: str) -> None:
-    console.print(msg)
+    # progress chatter — must not corrupt stdout in machine/JSON mode
+    (err_console if JSON_MODE else console).print(msg)
 
 
 def err(msg: str) -> None:

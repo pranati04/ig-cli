@@ -34,17 +34,17 @@ logging.getLogger("private_request").setLevel(logging.CRITICAL)
 CONFIG_DIR = Path(os.environ.get("IGCLI_HOME", "~/.config/igcli")).expanduser()
 
 
-def _suffix() -> str:
+def profile_suffix() -> str:
     p = os.environ.get("IGCLI_PROFILE", "").strip()
     return f"_{p}" if p else ""
 
 
 def SESSION_FILE() -> Path:
-    return CONFIG_DIR / f"session{_suffix()}.json"
+    return CONFIG_DIR / f"session{profile_suffix()}.json"
 
 
 def META_FILE() -> Path:
-    return CONFIG_DIR / f"meta{_suffix()}.json"
+    return CONFIG_DIR / f"meta{profile_suffix()}.json"
 
 
 class IgClient(Client):
@@ -72,17 +72,32 @@ def session_meta() -> dict:
     return {}
 
 
-def get_client() -> IgClient:
-    """Return a client with the saved session restored. Aborts if not logged in."""
+class NotLoggedInError(Exception):
+    """No usable saved session."""
+
+
+def load_client() -> IgClient:
+    """Return a client with the saved session restored.
+
+    Raises NotLoggedInError instead of exiting — for non-CLI consumers
+    (MCP server, tests) that handle errors themselves.
+    """
     if not SESSION_FILE().exists():
-        err("Not logged in. Run `ig auth login` first.")
-        raise typer.Exit(1)
+        raise NotLoggedInError("Not logged in. Run `ig auth login` first.")
     cl = IgClient()
     cl.load_settings(SESSION_FILE())
     if not cl.authorization_data.get("sessionid"):
-        err("Saved session is incomplete. Run `ig auth login` again.")
-        raise typer.Exit(1)
+        raise NotLoggedInError("Saved session is incomplete. Run `ig auth login` again.")
     return cl
+
+
+def get_client() -> IgClient:
+    """load_client() for the CLI: prints the error and exits."""
+    try:
+        return load_client()
+    except NotLoggedInError as e:
+        err(str(e))
+        raise typer.Exit(1)
 
 
 def persist_session(cl: IgClient) -> None:

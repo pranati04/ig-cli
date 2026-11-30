@@ -8,7 +8,7 @@ from typing import Optional
 import typer
 
 from ..client import friendly_errors, get_client, persist_session
-from ..output import console, dump_json, ok, want_json
+from ..output import console, dump_json, err, ok, want_json
 
 app = typer.Typer(help="Your account: profile, privacy, security.", no_args_is_help=True)
 
@@ -33,7 +33,7 @@ def info(as_json: bool = typer.Option(False, "--json")):
 @app.command()
 @friendly_errors
 def edit(
-    full_name: Optional[str] = typer.Option(None, "--full-name"),
+    full_name: Optional[str] = typer.Option(None, "--full-name", "--name"),
     biography: Optional[str] = typer.Option(None, "--bio"),
     external_url: Optional[str] = typer.Option(None, "--url"),
     email: Optional[str] = typer.Option(None, "--email"),
@@ -54,8 +54,6 @@ def edit(
         if v is not None
     }
     if not data:
-        from ..output import err
-
         err("Nothing to update — pass at least one option.")
         raise typer.Exit(1)
     cl = get_client()

@@ -5,6 +5,8 @@ from __future__ import annotations
 import typer
 
 from ..client import friendly_errors, get_client, persist_session
+from ..ops import search_users as search_users_op
+from ..util import extract_medias
 from ..output import (
     want_json,
     console,
@@ -28,14 +30,11 @@ def users(query: str = typer.Argument(...), as_json: bool = JsonOpt):
     """Search users (falls back to the web endpoint if the app search fails)."""
     cl = get_client()
     try:
-        result = cl.search_users(query)
-    except Exception:
-        try:
-            result = cl.web_search_users(query)
-        except Exception as e2:
-            err(f"Both app and web search failed: {e2}")
-            persist_session(cl)
-            raise typer.Exit(1)
+        result = search_users_op(cl, query)
+    except Exception as e:
+        err(f"Both app and web search failed: {e}")
+        persist_session(cl)
+        raise typer.Exit(1)
     persist_session(cl)
     print_or_json(as_json, result, user_table, slim=slim_user)
 
@@ -114,9 +113,7 @@ def reels(
     reel-search endpoint is currently degraded upstream."""
     cl = get_client()
     data = cl.fbsearch_reels_v2(query)
-    from .feed import _extract_medias
-
-    medias = _extract_medias(data)
+    medias = extract_medias(data)
     if not medias:
         warn("Reel keyword search returned nothing (endpoint degraded) — showing recommended reels instead.")
         medias = cl.explore_reels(amount=count)
