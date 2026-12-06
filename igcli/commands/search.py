@@ -5,7 +5,9 @@ from __future__ import annotations
 import typer
 
 from ..client import friendly_errors, get_client, persist_session
+from ..ops import search_places as search_places_op
 from ..ops import search_users as search_users_op
+from ..ops import top_search as top_search_op
 from ..output import (
     console,
     dump_json,
@@ -57,9 +59,9 @@ def hashtags(query: str = typer.Argument(...), as_json: bool = JsonOpt):
 @app.command()
 @friendly_errors
 def top(query: str = typer.Argument(...), as_json: bool = JsonOpt):
-    """Blended top search results."""
+    """Blended top search results (mobile SERP; legacy web endpoint was removed)."""
     cl = get_client()
-    result = cl.top_search(query)
+    result = top_search_op(cl, query)
     persist_session(cl)
     if want_json(as_json):
         dump_json(result)
@@ -75,7 +77,7 @@ def places(
 ):
     """Search locations."""
     cl = get_client()
-    result = cl.location_search_name(query)
+    result = search_places_op(cl, query)
     persist_session(cl)
     if want_json(as_json):
         dump_json(result)

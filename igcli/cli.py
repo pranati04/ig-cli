@@ -80,7 +80,8 @@ NOTES
   - blast/watch/auto/queue-run keep state in ~/.config/igcli/*.json — reruns
     skip processed items (--resend overrides).
   - Broken upstream: hard block (→restrict), keyword media search (→explore),
-    native --at (→local queue). Re-login fixes login_required/challenge errors.
+    native --at (→local queue). Legacy topsearch 404s are rerouted to
+    fbsearch/mobile + web GraphQL. Re-login fixes login_required/challenge errors.
   - Pacing: keep blast --limit ≤50/day, --delay ≥60s. FeedbackRequired = stop.
 """
 

@@ -107,4 +107,7 @@ dm_watch_sent,dm_auto_state}.json` — reruns skip processed users/messages;
 - `needs_upgrade`/`challenge_required`/`login_required` errors → re-run
   `ig auth login`, not a code bug.
 - Known-broken upstream: hard block (→restrict fallback), keyword media
-  search (→explore fallback), native --at scheduling (→local queue).
+  search (→explore fallback), native --at scheduling (→local queue). The legacy
+  web topsearch endpoint 404s; `search top`/`search places` are rerouted through
+  fbsearch/mobile endpoints with web GraphQL fallbacks. `search top --json` is
+  raw upstream payload, so shape depends on which replacement endpoint answered.

@@ -66,7 +66,7 @@ def parse_usertags(cl: IgClient, tags: list[str]) -> list[Usertag]:
     return usertags
 
 
-def _geocode(name: str):
+def geocode_place(name: str):
     """Place name → (lat, lng) via OpenStreetMap Nominatim (no key needed)."""
     import requests
 
@@ -83,11 +83,16 @@ def _geocode(name: str):
     return float(results[0]["lat"]), float(results[0]["lon"])
 
 
+def _geocode(name: str):
+    """Backward-compatible private alias for geocode_place."""
+    return geocode_place(name)
+
+
 def resolve_location(cl: IgClient, name: str):
     """Place name / 'lat,lng' / place pk → Location.
 
-    IG's name-search endpoint is degraded, so names are geocoded via OSM
-    then resolved through the working lat/lng endpoint.
+    IG's legacy name-search endpoint is removed, so names use the mobile
+    places endpoint first and then geocode via OSM + the lat/lng endpoint.
     """
     if re.fullmatch(r"\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*", name):
         lat, lng = (float(p) for p in name.split(","))
@@ -96,7 +101,8 @@ def resolve_location(cl: IgClient, name: str):
         found = [cl.location_search_pk(int(name))]
     else:
         try:
-            found = cl.location_search_name(name)
+            places_search = getattr(cl, "fbsearch_places", None)
+            found = places_search(name) if places_search is not None else cl.location_search_name(name)
         except Exception:
             found = []
         if not found:

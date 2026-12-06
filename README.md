@@ -206,9 +206,14 @@ Instagram periodically kills private-API endpoints. Currently:
 | Password login on app endpoint | version-gated | `--web` / `--sessionid` / auto-fallback |
 | Hard `block` | endpoint removed | auto-falls back to `restrict` |
 | Keyword reel/media search | returns empty | `explore`/`reels-explore` fallback |
-| Place-name lookup | endpoint dead | OSM geocode → lat/lng endpoint |
+| Legacy blended topsearch endpoint | removed (404) | `fbsearch/top_serp` → `fbsearch/topsearch_flat` → web GraphQL |
+| Place-name lookup via legacy topsearch | removed (404) | `fbsearch/places` with OSM lat/lng bias → web GraphQL → lat/lng venues |
 | Native `--at` scheduling | pro accounts only | local `queue-add`/`queue-run` |
 | `restrict`/`unrestrict` | uses live endpoint, unverified long-term | — |
+
+`search top --json` returns the raw payload of whichever replacement endpoint
+answered (mobile SERP, flat mobile search, or web GraphQL), so its exact shape is
+upstream-dependent rather than a stable igcli schema.
 
 Not possible at all: private accounts without following, others' DMs,
 deleted content, question/countdown/quiz story stickers (payload shape not in
