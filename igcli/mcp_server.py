@@ -50,6 +50,23 @@ def _cl() -> IgClient:
         raise RuntimeError(str(e))
 
 
+_WRITES_DISABLED_ERROR = (
+    "Write commands are disabled in the MCP server by default to guard against "
+    "prompt injection. Set IGCLI_MCP_ALLOW_WRITES=1 to enable."
+)
+
+
+def _writes_allowed() -> bool:
+    return os.environ.get("IGCLI_MCP_ALLOW_WRITES", "").lower() in {"1", "true", "yes"}
+
+
+def _require_writes() -> Optional[dict]:
+    """Return an error response when write tools are not explicitly enabled."""
+    if _writes_allowed():
+        return None
+    return {"ok": False, "error": _WRITES_DISABLED_ERROR}
+
+
 def _err(fn):
     try:
         return {"ok": True, "data": fn()}
@@ -156,6 +173,8 @@ def _batch(items: list[str], fn, key: str) -> dict:
 @server.tool()
 def media_like(refs: list[str]) -> dict:
     """Like post(s). Reports partial success under 'liked' / 'failed'."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         res = _batch(refs, lambda r: (mid := str(resolve_media_id(cl, r)), cl.media_like(mid))[0], "liked")
@@ -169,6 +188,8 @@ def media_like(refs: list[str]) -> dict:
 @server.tool()
 def media_unlike(refs: list[str]) -> dict:
     """Unlike post(s). Reports partial success under 'unliked' / 'failed'."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         res = _batch(refs, lambda r: (mid := str(resolve_media_id(cl, r)), cl.media_unlike(mid))[0], "unliked")
@@ -182,6 +203,8 @@ def media_unlike(refs: list[str]) -> dict:
 @server.tool()
 def media_comment(ref: str, text: str, reply_to: Optional[int] = None) -> dict:
     """Comment on a post (optionally as a reply to comment pk)."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         c = cl.media_comment(resolve_media_id(cl, ref), text, replied_to_comment_id=reply_to)
@@ -204,6 +227,8 @@ def media_comments(ref: str, count: int = 20) -> dict:
 @server.tool()
 def media_download(ref: str, out_dir: str = "./ig-dl") -> dict:
     """Download photo/video/reel/album to a folder."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         m = cl.media_info(resolve_media_pk(cl, ref))
@@ -216,6 +241,8 @@ def media_download(ref: str, out_dir: str = "./ig-dl") -> dict:
 @server.tool()
 def media_share(ref: str, to: list[str]) -> dict:
     """Share a post via DM to users."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         sent = share_media_via_dm(cl, ref, to)
@@ -240,6 +267,8 @@ def story_list(username: str) -> dict:
 @server.tool()
 def story_like(username: str) -> dict:
     """Like ALL of a user's active stories."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         pks = story_pks_for(cl, username)
@@ -252,6 +281,8 @@ def story_like(username: str) -> dict:
 @server.tool()
 def story_share(username: str, to: list[str]) -> dict:
     """Share a user's latest story via DM."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         pks = story_pks_for(cl, username, all_stories=False)
@@ -291,6 +322,8 @@ def user_info(username: str = "me") -> dict:
 @server.tool()
 def user_follow(usernames: list[str]) -> dict:
     """Follow user(s). Reports partial success under 'followed' / 'failed'."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         res = _batch(usernames, lambda n: (cl.user_follow(resolve_user_id(cl, n)), n)[1], "followed")
@@ -304,6 +337,8 @@ def user_follow(usernames: list[str]) -> dict:
 @server.tool()
 def user_unfollow(usernames: list[str]) -> dict:
     """Unfollow user(s). Reports partial success under 'unfollowed' / 'failed'."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         res = _batch(usernames, lambda n: (cl.user_unfollow(resolve_user_id(cl, n)), n)[1], "unfollowed")
@@ -330,6 +365,8 @@ def dm_threads(count: int = 10) -> dict:
 @server.tool()
 def dm_send(text: str, to: list[str]) -> dict:
     """Send a DM. Multiple 'to' users = one GROUP thread."""
+    if (blocked := _require_writes()) is not None:
+        return blocked
     def go():
         cl = _cl()
         uids = [resolve_user_id(cl, u) for u in to]
@@ -434,15 +471,8 @@ def ig(command: str) -> dict:
         return {"ok": False, "error": f"could not parse command: {e}"}
     if not parts:
         return {"ok": False, "error": "empty command"}
-    allow_writes = os.environ.get("IGCLI_MCP_ALLOW_WRITES", "").lower() in {"1", "true", "yes"}
-    if not allow_writes and not _is_read_only_command(parts):
-        return {
-            "ok": False,
-            "error": (
-                "Write commands are disabled in the MCP ig() tool by default to guard against "
-                "prompt injection. Set IGCLI_MCP_ALLOW_WRITES=1 to enable."
-            ),
-        }
+    if not _writes_allowed() and not _is_read_only_command(parts):
+        return {"ok": False, "error": _WRITES_DISABLED_ERROR}
     args = [sys.executable, "-m", "igcli", "--json", *parts]
     r = subprocess.run(
         args,
