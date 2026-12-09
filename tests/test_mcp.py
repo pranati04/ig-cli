@@ -11,6 +11,12 @@ import pytest
 import igcli.mcp_server as m
 
 
+@pytest.fixture(autouse=True)
+def allow_writes(monkeypatch):
+    """Most existing tests exercise write tools, so opt in by default."""
+    monkeypatch.setenv("IGCLI_MCP_ALLOW_WRITES", "1")
+
+
 @pytest.fixture()
 def cl(client, fake_user, fake_media, dm_thread):
     thread, _msg, _sender = dm_thread
@@ -167,3 +173,58 @@ def test_story_share_all_fail_raises(cl):
         result = m.story_share("alice", ["bob"])
     assert not result["ok"]
 
+
+
+WRITE_TOOL_CALLS = [
+    ("dm_send", (("hi", ["bob"])), {}),
+    ("media_like", (["111"],), {}),
+    ("media_unlike", (["111"],), {}),
+    ("media_comment", ("111", "nice"), {}),
+    ("media_share", ("111", ["bob"]), {}),
+    ("media_download", ("111",), {}),
+    ("story_like", ("alice",), {}),
+    ("story_share", ("alice", ["bob"]), {}),
+    ("user_follow", (["bob"],), {}),
+    ("user_unfollow", (["bob"],), {}),
+]
+
+
+@pytest.mark.parametrize("name,args,kwargs", WRITE_TOOL_CALLS)
+def test_write_tools_blocked_without_flag(monkeypatch, cl, name, args, kwargs):
+    """Every typed write tool must refuse to run without IGCLI_MCP_ALLOW_WRITES."""
+    monkeypatch.delenv("IGCLI_MCP_ALLOW_WRITES", raising=False)
+    tool = getattr(m, name)
+    with patch.object(m, "_cl", return_value=cl), patch.object(m, "persist_session"):
+        result = tool(*args, **kwargs)
+    assert result["ok"] is False
+    assert "IGCLI_MCP_ALLOW_WRITES" in result["error"]
+    cl.direct_send.assert_not_called()
+    cl.media_like.assert_not_called()
+    cl.media_unlike.assert_not_called()
+    cl.media_comment.assert_not_called()
+    cl.story_like.assert_not_called()
+    cl.direct_story_share.assert_not_called()
+    cl.user_follow.assert_not_called()
+    cl.user_unfollow.assert_not_called()
+
+
+@pytest.mark.parametrize("name,args,kwargs", WRITE_TOOL_CALLS)
+def test_write_tools_allowed_with_flag(cl, tmp_path, name, args, kwargs):
+    """With IGCLI_MCP_ALLOW_WRITES set the tools must reach the client layer."""
+    tool = getattr(m, name)
+    if name == "media_download":
+        kwargs = {"out_dir": str(tmp_path)}
+    if name == "story_share":
+        cl.user_stories.return_value = [SimpleNamespace(pk=888)]
+    if name == "story_like":
+        cl.user_stories.return_value = []
+    with patch.object(m, "_cl", return_value=cl), \
+         patch.object(m, "persist_session"), \
+         patch.object(m, "resolve_media_id", side_effect=lambda _c, r: r), \
+         patch.object(m, "resolve_media_pk", side_effect=lambda _c, r: r), \
+         patch.object(m, "resolve_user_id", return_value=999), \
+         patch.object(m, "download_media", return_value=[]), \
+         patch.object(m, "share_media_via_dm", return_value=["bob"]), \
+         patch.object(m, "story_pks_for", return_value=[888]):
+        result = tool(*args, **kwargs)
+    assert result["ok"] is True, result
