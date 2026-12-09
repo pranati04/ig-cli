@@ -21,10 +21,13 @@ import os
 
 os.environ.setdefault("IGCLI_CONSOLE_STDERR", "1")
 
+import contextlib
+import io
 import json
 import shlex
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -398,28 +401,63 @@ _READ_ONLY_COMMANDS: dict[str, set[str]] = {
 }
 
 
+@lru_cache(maxsize=1)
+def _cli_command():
+    """Build the Click command tree without running any CLI callback."""
+    from typer.main import get_command
+
+    from .cli import app
+
+    return get_command(app)
+
+
+def _resolve_cli_command(parts: list[str]) -> tuple[list[str], bool] | None:
+    """Resolve args with Click's parser, returning (command path, exited safely).
+
+    This mirrors Click/Typer parsing closely enough for the gate to distinguish
+    a real eager ``--help`` from a token consumed as an option value or placed
+    after ``--``. Command callbacks are never invoked. Parse errors fail closed.
+    """
+    args = list(parts)
+    path: list[str] = []
+    try:
+        command = _cli_command()
+        ctx = command.make_context("ig", args)
+        while hasattr(command, "commands"):
+            protected = getattr(ctx, "_protected_args", [])
+            if not protected:
+                return path, False
+            group_args = [*protected, *ctx.args]
+            cmd_name, subcommand, subargs = command.resolve_command(ctx, group_args)
+            if subcommand is None or cmd_name is None:
+                return None
+            path.append(cmd_name)
+            command = subcommand
+            args = list(subargs)
+            ctx = command.make_context(cmd_name, args, parent=ctx)
+        return path, False
+    except Exception as exc:
+        # Click's help uses an Exit(0) exception during parsing. Treat only
+        # that parser-driven clean exit as safe; every other parse outcome fails closed.
+        if type(exc).__name__ == "Exit" and getattr(exc, "exit_code", None) == 0:
+            return path, True
+        return None
+
+
 def _is_read_only_command(parts: list[str]) -> bool:
     """Return True if parsed CLI args represent a read-only / help command."""
-    if "--help" in parts or "-h" in parts:
+    # Click renders help/parse output while parsing; keep it out of the MCP
+    # stdio protocol stream. Resolution only needs the exception/result.
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        resolved = _resolve_cli_command(parts)
+    if resolved is None:
+        return False
+    path, exited_safely = resolved
+    if exited_safely or not path:
         return True
-    # Strip leading global options (--json, --full, --profile/-p <val>)
-    i = 0
-    while i < len(parts):
-        tok = parts[i]
-        if tok in {"--json", "--full"}:
-            i += 1
-        elif tok in {"--profile", "-p"}:
-            i += 2
-        elif tok.startswith("--profile="):
-            i += 1
-        else:
-            break
-    rest = parts[i:]
-    if not rest:
-        return True
-    if rest[0] in _READ_ONLY_TOP:
-        return True
-    return len(rest) >= 2 and rest[1] in _READ_ONLY_COMMANDS.get(rest[0], set())
+    if len(path) == 1:
+        return path[0] in _READ_ONLY_TOP
+    return len(path) >= 2 and path[1] in _READ_ONLY_COMMANDS.get(path[0], set())
 
 
 @server.tool()

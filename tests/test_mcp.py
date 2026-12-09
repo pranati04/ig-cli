@@ -74,6 +74,44 @@ def test_ig_tool_blocks_writes_by_default(monkeypatch):
     assert "IGCLI_MCP_ALLOW_WRITES" in result["error"]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "account edit --bio --help",
+        "user follow x -- --help",
+        "post photo p -c -h",
+    ],
+)
+def test_ig_tool_help_token_does_not_bypass_write_gate(monkeypatch, command):
+    """A help token consumed as data or after -- must not mark writes read-only."""
+    monkeypatch.delenv("IGCLI_MCP_ALLOW_WRITES", raising=False)
+    with patch.object(m.subprocess, "run") as run_proc:
+        result = m.ig(command)
+    assert result["ok"] is False
+    assert "IGCLI_MCP_ALLOW_WRITES" in result["error"]
+    run_proc.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "--help",
+        "account --help",
+        "account edit --help",
+        "post photo --caption caption-text --help",
+    ],
+)
+def test_ig_tool_legitimate_help_allowed(monkeypatch, command):
+    monkeypatch.delenv("IGCLI_MCP_ALLOW_WRITES", raising=False)
+
+    def fake_run(args, **kw):
+        return subprocess.CompletedProcess(args, 0, stdout='{"ok": true}', stderr="")
+
+    with patch.object(m.subprocess, "run", side_effect=fake_run):
+        result = m.ig(command)
+    assert result == {"ok": True}
+
+
 def test_ig_tool_read_only_allowed_with_devnull_stdin(monkeypatch):
     """Read-only commands run with stdin=DEVNULL so they never touch MCP stdio."""
     monkeypatch.delenv("IGCLI_MCP_ALLOW_WRITES", raising=False)
