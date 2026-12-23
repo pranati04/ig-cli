@@ -15,11 +15,10 @@ import io
 import os
 import sys
 from pathlib import Path
+from typing import cast
 
 import requests
 from PIL import Image
-
-from .output import console
 
 
 def image_from_url(url: str, timeout: int = 30) -> Image.Image:
@@ -79,19 +78,22 @@ def _render_kitty(img: Image.Image, width: int) -> str:
     return ""
 
 
+def _rgb(img: Image.Image, x: int, y: int) -> tuple[int, int, int]:
+    return cast(tuple[int, int, int], img.getpixel((x, y)))
+
+
 def render_image(img: Image.Image, width: int = 60) -> str:
     """ANSI half-block art (fallback path)."""
     img = img.convert("RGB")
     w_px, h_px = img.size
     new_h = max(2, int(h_px * (width / w_px) * 0.5) * 2)
-    img = img.resize((width, new_h), Image.LANCZOS)
-    px = img.load()
+    img = img.resize((width, new_h), Image.Resampling.LANCZOS)
     lines = []
     for y in range(0, new_h, 2):
         parts = []
         for x in range(width):
-            r1, g1, b1 = px[x, y]
-            r2, g2, b2 = px[x, y + 1] if y + 1 < new_h else (0, 0, 0)
+            r1, g1, b1 = _rgb(img, x, y)
+            r2, g2, b2 = _rgb(img, x, y + 1) if y + 1 < new_h else (0, 0, 0)
             parts.append(f"\x1b[38;2;{r1};{g1};{b1}m\x1b[48;2;{r2};{g2};{b2}m▀")
         parts.append("\x1b[0m")
         lines.append("".join(parts))
@@ -111,4 +113,5 @@ def show(url_or_path, width: int = 60) -> None:
     elif proto == "kitty":
         _render_kitty(img, width)
     else:
-        console.print(render_image(img, width))
+        # not through Rich: it would wrap the escape codes at the terminal width
+        _write(render_image(img, width) + "\n")

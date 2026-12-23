@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import random
 import time
+from collections.abc import Iterable
+from functools import partial
 from pathlib import Path
 from typing import Optional
 
-import requests
 import typer
-from instagrapi.exceptions import ClientError, FeedbackRequired, RateLimitError
 
-from ..client import friendly_errors, get_client, persist_session
+from ..automation import DailyLimitReached, DmSender, fetch, single_run
+from ..client import friendly_errors, get_client, persist_session, read_only
+from ..errors import CliError, is_account_stop, is_instagram_error
 from ..ops import dm_sender, render_template, validate_template
 from ..output import (
     console,
     dump_json,
-    err,
     esc,
     info,
     ok,
@@ -28,7 +31,7 @@ from ..output import (
     want_json,
     warn,
 )
-from ..state import load_json, save_json, state_path
+from ..state import load_json, save_json, state_path, update_json
 from ..util import find_direct_thread, resolve_media_pk, resolve_user_id
 
 app = typer.Typer(help="Direct messages: threads, read, send, pending.", no_args_is_help=True)
@@ -41,6 +44,7 @@ ThreadOpt = typer.Option(None, "--thread", "-t", help="Thread id")
 
 @app.command()
 @friendly_errors
+@read_only()
 def threads(
     count: int = typer.Option(20, "--count", "-n"),
     box: Optional[str] = typer.Option(None, "--box", help="primary|general"),
@@ -53,7 +57,7 @@ def threads(
     threads = cl.direct_threads(amount=count, selected_filter=selected_filter, box=box)
     persist_session(cl)
     if want_json(as_json):
-        dump_json(threads, slim=slim_thread)
+        dump_json(threads, slim=lambda t: slim_thread(t, me=cl.user_id))
         return
     for t in threads:
         users = ",".join(f"@{u.username}" for u in t.users)
@@ -64,6 +68,7 @@ def threads(
 
 @app.command()
 @friendly_errors
+@read_only()
 def read(
     thread_id: Optional[int] = typer.Argument(None, help="Thread id (or use --user)"),
     user: Optional[str] = typer.Option(None, "--user", "-u", help="Read the 1:1 thread with this user"),
@@ -76,11 +81,9 @@ def read(
         uid = resolve_user_id(cl, user)
         thread_id = find_direct_thread(cl, uid)
         if thread_id is None:
-            err(f"No existing 1:1 thread with {user} — send them a message first.")
-            raise typer.Exit(1)
+            raise CliError(f"No existing 1:1 thread with {user} — send them a message first.", "not_found")
     if thread_id is None:
-        err("Pass a thread id or --user USERNAME.")
-        raise typer.Exit(1)
+        raise CliError("Pass a thread id or --user USERNAME.", "usage")
     msgs = cl.direct_messages(thread_id, amount=count)
     persist_session(cl)
     if want_json(as_json):
@@ -112,10 +115,9 @@ def send(
         user_ids = [resolve_user_id(cl, u) for u in to]
         msg = cl.direct_send(text, user_ids=user_ids)
     else:
-        err("Pass --to USERNAME or --thread ID.")
-        raise typer.Exit(1)
+        raise CliError("Pass --to USERNAME or --thread ID.", "usage")
     persist_session(cl)
-    ok(f"Sent (message id {msg.id}).")
+    ok(f"Sent (message id {msg.id}).", message_id=str(msg.id))
 
 
 @app.command(name="send-photo")
@@ -132,10 +134,9 @@ def send_photo(
     elif to:
         msg = cl.direct_send_photo(path, user_ids=[resolve_user_id(cl, u) for u in to])
     else:
-        err("Pass --to USERNAME or --thread ID.")
-        raise typer.Exit(1)
+        raise CliError("Pass --to USERNAME or --thread ID.", "usage")
     persist_session(cl)
-    ok(f"Sent (message id {msg.id}).")
+    ok(f"Sent (message id {msg.id}).", message_id=str(msg.id))
 
 
 @app.command(name="send-video")
@@ -152,21 +153,21 @@ def send_video(
     elif to:
         msg = cl.direct_send_video(path, user_ids=[resolve_user_id(cl, u) for u in to])
     else:
-        err("Pass --to USERNAME or --thread ID.")
-        raise typer.Exit(1)
+        raise CliError("Pass --to USERNAME or --thread ID.", "usage")
     persist_session(cl)
-    ok(f"Sent (message id {msg.id}).")
+    ok(f"Sent (message id {msg.id}).", message_id=str(msg.id))
 
 
 @app.command()
 @friendly_errors
+@read_only()
 def pending(as_json: bool = JsonOpt):
     """List pending DM requests."""
     cl = get_client()
     threads = cl.direct_pending_inbox()
     persist_session(cl)
     if want_json(as_json):
-        dump_json(threads, slim=slim_thread)
+        dump_json(threads, slim=lambda t: slim_thread(t, me=cl.user_id))
         return
     for t in threads:
         users = ",".join(f"@{u.username}" for u in t.users)
@@ -185,6 +186,7 @@ def approve(thread_id: int = typer.Argument(...)):
 
 @app.command()
 @friendly_errors
+@read_only()
 def search(query: str = typer.Argument(...), as_json: bool = JsonOpt):
     """Search users to DM."""
     cl = get_client()
@@ -203,6 +205,31 @@ def seen(thread_id: int = typer.Argument(...), message_id: int = typer.Argument(
     ok("Marked seen.")
 
 
+DailyLimitOpt = typer.Option(
+    50, "--daily-limit", help="Max automated DMs per 24 hours for this profile, across commands (0 = off)"
+)
+
+
+def _check_templates(*templates: str) -> None:
+    for t in templates:
+        try:
+            validate_template(t)
+        except ValueError as e:
+            raise CliError(str(e), "usage") from e
+
+
+def _clean_usernames(names: Iterable[str]) -> list[str]:
+    """Strip spaces and @, drop blanks and # comments, and dedupe ignoring case."""
+    unique: dict[str, str] = {}
+    for raw in names:
+        name = raw.strip()
+        if not name or name.startswith("#"):
+            continue
+        name = name.lstrip("@").strip()
+        unique.setdefault(name.lower(), name)
+    return list(unique.values())
+
+
 @app.command()
 @friendly_errors
 def blast(
@@ -217,6 +244,7 @@ def blast(
     delay: int = typer.Option(60, "--delay", help="Base seconds between sends"),
     jitter: int = typer.Option(30, "--jitter", help="Random extra seconds (0..jitter)"),
     limit: int = typer.Option(10, "--limit", help="Max recipients per run"),
+    daily_limit: int = DailyLimitOpt,
     resend: bool = typer.Option(False, "--resend", help="Ignore the sent log and message again"),
     log: Optional[Path] = typer.Option(
         None,
@@ -234,65 +262,76 @@ def blast(
     Instagram aggressively limits DM volume — keep --limit small and
     --delay high, or the account will get action-blocked.
     """
-    targets = list(dict.fromkeys(u.lstrip("@").strip() for u in to if u.strip()))
-    if file:
-        targets += [
-            ln.strip().lstrip("@")
-            for ln in file.read_text().splitlines()
-            if ln.strip() and not ln.strip().startswith("#")
-        ]
-    targets = list(dict.fromkeys(targets))
+    _check_templates(text)
+    everyone = _clean_usernames([*to, *(file.read_text().splitlines() if file else [])])
+    if not everyone:
+        raise CliError("No recipients — pass --to and/or --file.", "usage")
     log = log or state_path("dm_sent")
-    sent_log = load_json(log)
-    if not resend and sent_log:
-        skipped = [t for t in targets if t.lower() in sent_log]
-        if skipped:
-            info(f"Skipping {len(skipped)} already-messaged user(s) per {log} (--resend to override)")
-        targets = [t for t in targets if t.lower() not in sent_log]
-    targets = targets[:limit]
-    if not targets:
-        err("No recipients — pass --to and/or --file.")
-        raise typer.Exit(1)
-    try:
-        validate_template(text)
-    except ValueError as e:
-        err(str(e))
-        raise typer.Exit(1)
     if delay + jitter < 20:
         warn("Very low pacing — Instagram will likely action-block this account.")
 
-    if dry_run:
-        ok(f"{len(targets)} recipient(s):")
-        for t in targets:
-            console.print(f"  @{t}", markup=False)
-        sample = render_template(text, targets[0], targets[0])
-        console.print(f"\nMessage preview:\n  {sample}", markup=False)
-        return
+    with contextlib.nullcontext() if dry_run else single_run(log):
+        sent_log = {} if resend else load_json(log)
+        waiting = [t for t in everyone if t.lower() not in sent_log]
+        skipped = len(everyone) - len(waiting)
+        if skipped:
+            info(f"Skipping {skipped} already-messaged user(s) per {log} (--resend to override)")
+        targets = waiting[:limit]
+        if not targets:
+            ok("Nothing to send — everyone on the list was already messaged.", sent=0, failed=0, skipped=skipped)
+            return
+        if dry_run:
+            sample = render_template(text, targets[0], targets[0])
+            ok(f"{len(targets)} recipient(s):", recipients=targets, preview=sample)
+            if not want_json(False):
+                for t in targets:
+                    console.print(f"  @{t}", markup=False)
+                console.print(f"\nMessage preview:\n  {sample}", markup=False)
+            return
+        _run_blast(text, targets, log, delay, jitter, daily_limit, skipped, len(waiting))
 
+
+def _with_entry(key: str, entry: dict, log: dict) -> dict:
+    return {**log, key: entry}
+
+
+def _run_blast(text, targets, log, delay, jitter, daily_limit, skipped, waiting) -> None:
     cl = get_client()
-    sent, failed = 0, 0
-    for i, uname in enumerate(targets):
-        try:
-            u = cl.user_info_by_username(uname)
-            rendered = render_template(text, u.username, u.full_name or u.username)
-            msg = cl.direct_send(rendered, user_ids=[int(u.pk)])
-            sent += 1
-            sent_log[uname.lower()] = {"user_id": str(u.pk), "message_id": str(msg.id)}
-            save_json(log, sent_log)
-            ok(f"[{i + 1}/{len(targets)}] @{uname} (msg {msg.id})")
-        except (FeedbackRequired, RateLimitError):
-            err(f"Instagram action-blocked the account after {sent} send(s). Stopping — wait before resuming.")
-            persist_session(cl)
-            raise typer.Exit(1)
-        except ClientError as e:
-            failed += 1
-            warn(f"[{i + 1}/{len(targets)}] @{uname} failed: {e}")
-        if i < len(targets) - 1:
-            wait = delay + (random.uniform(0, jitter) if jitter else 0)
-            info(f"  waiting {wait:.0f}s…")
-            time.sleep(wait)
+    sender = DmSender(cl, delay, jitter, daily_limit)
+    failed = 0
+    try:
+        for i, uname in enumerate(targets):
+            tag = f"[{i + 1}/{len(targets)}] @{uname}"
+
+            entry: dict[str, str] = {}
+
+            def prepare(uname=uname, entry=entry):
+                u = cl.user_info_by_username(uname)
+                entry["user_id"] = str(u.pk)
+                return render_template(text, u.username, u.full_name or u.username), {"user_ids": [int(u.pk)]}
+
+            try:
+                msg = sender.send(prepare)
+            except DailyLimitReached as e:
+                warn(str(e))
+                break
+            except Exception as e:
+                if not is_instagram_error(e):
+                    raise
+                failed += 1
+                warn(f"{tag} failed: {e}")
+                continue
+            entry["message_id"] = str(msg.id)
+            update_json(log, partial(_with_entry, uname.lower(), entry))
+            ok(f"{tag} (msg {msg.id})", user=uname, message_id=str(msg.id))
+    finally:
         persist_session(cl)
-    ok(f"Done — {sent} sent, {failed} failed.")
+    ok(
+        f"Done — {sender.sent} sent, {failed} failed.",
+        sent=sender.sent, failed=failed, skipped=skipped, pending=waiting - sender.sent,
+    )
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -307,7 +346,8 @@ def watch(
     ),
     exact: bool = typer.Option(False, "--exact", help="Trigger must equal the whole comment"),
     scan: int = typer.Option(200, "--scan", help="How many recent comments to scan"),
-    limit: int = typer.Option(10, "--limit", help="Max DMs per run"),
+    limit: int = typer.Option(10, "--limit", help="Max DMs per pass"),
+    daily_limit: int = DailyLimitOpt,
     delay: int = typer.Option(60, "--delay", help="Base seconds between sends"),
     jitter: int = typer.Option(30, "--jitter", help="Random extra seconds"),
     poll: int = typer.Option(0, "--poll", help="Re-scan every N seconds (0 = run once)"),
@@ -329,19 +369,11 @@ def watch(
     sends --message to that commenter (once per user per post; reruns skip
     people already DMed). Use --poll to keep watching for new comments.
     """
+    _check_templates(text, *reply)
     log = log or state_path("dm_watch_sent")
-    sent_log = load_json(log)
-    for t in [text, *reply]:
-        try:
-            validate_template(t)
-        except ValueError as e:
-            err(str(e))
-            raise typer.Exit(1)
-
     cl = get_client()
-    media_pk = resolve_media_pk(cl, ref)
-    log_key = str(media_pk)
-    already = set() if resend else set(sent_log.get(log_key, []))
+    media_pk = str(resolve_media_pk(cl, ref))
+    already = set() if resend else set(load_json(log).get(media_pk, []))
     me = str(cl.user_id)
     trigs = [t.casefold() for t in trigger]
 
@@ -349,77 +381,103 @@ def watch(
         b = body.strip().casefold()
         return b in trigs if exact else any(t in b for t in trigs)
 
-    def once() -> list:
-        comments = cl.media_comments(str(media_pk), amount=scan)
-        hits = []
-        seen = set()
-        for c in comments:
+    def matching_commenters() -> list:
+        hits: dict[str, tuple] = {}
+        for c in cl.media_comments(media_pk, amount=scan):
             u = getattr(c, "user", None)
-            if not u or str(u.pk) == me or str(u.pk) in seen:
-                continue
-            if matches(c.text or ""):
-                seen.add(str(u.pk))
-                hits.append((u, c))
-        return hits
+            if u and str(u.pk) != me and matches(c.text or ""):
+                hits.setdefault(str(u.pk), (u, c))
+        return list(hits.values())
 
-    round_n = 0
-    backoff = 0
-    while True:
-        round_n += 1
-        try:
-            all_hits = once()
-            backoff = 0
-        except (requests.RequestException, OSError) as e:
-            if not poll:
-                raise
-            backoff = min(max(backoff * 2, poll, 10), 300)
-            warn(f"[pass {round_n}] transient network error ({e}) — retrying in {backoff}s")
-            time.sleep(backoff)
-            continue
-        hits = [(u, c) for (u, c) in all_hits if str(u.pk) not in already][:limit]
-        if dry_run:
-            ok(f"{len(all_hits)} matched commenter(s) for {trigger}:")
-            for u, c in all_hits:
+    if dry_run:
+        found = matching_commenters()
+        ok(
+            f"{len(found)} matched commenter(s) for {trigger}:",
+            matches=[
+                {"user": u.username, "comment": c.text or "", "already_sent": str(u.pk) in already} for u, c in found
+            ],
+        )
+        if not want_json(False):
+            for u, c in found:
                 tag = " [dim](already sent)[/dim]" if str(u.pk) in already else ""
                 console.print(f"  @{esc(u.username)}{tag} — {esc((c.text or '')[:60])}")
-            return
-        if not hits:
-            info(f"[pass {round_n}] no new commenters matching {trigger}.")
-        else:
-            sent = 0
-            for i, (u, c) in enumerate(hits):
-                try:
-                    rendered = render_template(text, u.username, u.full_name or u.username)
-                    cl.direct_send(rendered, user_ids=[int(u.pk)])
-                    sent += 1
-                    already.add(str(u.pk))
-                    sent_log[log_key] = sorted(already)
-                    save_json(log, sent_log)
-                    ok(f"[{i + 1}/{len(hits)}] DM sent to @{u.username}")
-                    if reply:
-                        try:
-                            rtext = render_template(
-                                random.choice(reply), u.username, u.full_name or u.username
-                            )
-                            cl.media_comment(str(media_pk), rtext, replied_to_comment_id=int(c.pk))
-                            ok(f"  ↳ replied to @{u.username}'s comment")
-                        except ClientError as e:
-                            warn(f"  ↳ comment reply failed: {e}")
-                except (FeedbackRequired, RateLimitError):
-                    err("Action-blocked mid-run — stopping. Wait before resuming.")
-                    persist_session(cl)
-                    raise typer.Exit(1)
-                except ClientError as e:
-                    warn(f"@{u.username} failed: {e}")
-                if i < len(hits) - 1:
-                    wait = delay + (random.uniform(0, jitter) if jitter else 0)
-                    info(f"  waiting {wait:.0f}s…")
-                    time.sleep(wait)
-            persist_session(cl)
-            info(f"pass {round_n}: {sent} DM(s) sent.")
-        if not poll:
-            return
-        time.sleep(poll)
+        return
+
+    def remember(user_pk: str) -> None:
+        already.add(user_pk)
+        # merge into the file: other posts, other watchers and earlier runs stay
+        update_json(log, lambda sent: {**sent, media_pk: sorted({*sent.get(media_pk, []), user_pk})})
+
+    sender = DmSender(cl, delay, jitter, daily_limit)
+    with single_run(log, media_pk):
+        for round_n in itertools.count(1):
+            hits = [(u, c) for u, c in fetch(matching_commenters, poll) if str(u.pk) not in already][:limit]
+            before = sender.sent
+            try:
+                for i, (u, c) in enumerate(hits):
+                    _message_commenter(cl, sender, text, reply, media_pk, u, c, remember, f"[{i + 1}/{len(hits)}]")
+            except DailyLimitReached as e:
+                warn(str(e))
+            finally:
+                persist_session(cl)
+            if hits:
+                info(f"pass {round_n}: {sender.sent - before} DM(s) sent.")
+            else:
+                info(f"[pass {round_n}] no new commenters matching {trigger}.")
+            if not poll:
+                return
+            time.sleep(poll)
+
+
+def _message_commenter(cl, sender, text, replies, media_pk, u, c, remember, tag) -> None:
+    name = u.full_name or u.username
+
+    def prepare() -> tuple[str, dict]:
+        return render_template(text, u.username, name), {"user_ids": [int(u.pk)]}
+
+    try:
+        sender.send(prepare)
+    except Exception as e:
+        if not is_instagram_error(e):
+            raise
+        warn(f"@{u.username} failed: {e}")
+        return
+    remember(str(u.pk))
+    ok(f"{tag} DM sent to @{u.username}", user=u.username)
+    if not replies:
+        return
+    try:
+        cl.media_comment(
+            media_pk, render_template(random.choice(replies), u.username, name), replied_to_comment_id=int(c.pk)
+        )
+        ok(f"  ↳ replied to @{u.username}'s comment", user=u.username, comment=str(c.pk))
+    except Exception as e:
+        if is_account_stop(e) or not is_instagram_error(e):
+            raise
+        warn(f"  ↳ comment reply failed: {e}")
+
+
+def _parse_rules(on: list[str]) -> list[tuple[str, str]]:
+    rules = []
+    for r in on:
+        trigger, sep, reply = r.partition("=")
+        if not sep:
+            raise CliError(f"Bad --on rule '{r}' — use 'trigger=reply text'", "usage")
+        rules.append((trigger.casefold(), reply))
+    return rules
+
+
+def _new_inbound(threads: list, state: dict, me: str, groups: bool) -> list[tuple]:
+    """(thread, message) for each thread whose latest message is new and not ours."""
+    found = []
+    for t in threads:
+        messages = getattr(t, "messages", None) or []
+        if not messages or (not groups and len(getattr(t, "users", [])) > 1):
+            continue
+        last = messages[0]
+        if str(getattr(last, "user_id", "")) != me and state.get(str(t.id)) != str(last.id):
+            found.append((t, last))
+    return found
 
 
 @app.command()
@@ -434,6 +492,9 @@ def auto(
     threads: int = typer.Option(20, "--threads", help="How many recent threads to check"),
     delay: int = typer.Option(30, "--delay", help="Min seconds between replies"),
     jitter: int = typer.Option(15, "--jitter", help="Random extra seconds (0..jitter)"),
+    daily_limit: int = typer.Option(
+        0, "--daily-limit", help="Stop replying after this many automated DMs in 24 hours (0 = off)"
+    ),
     poll: int = typer.Option(0, "--poll", help="Re-check every N seconds (0 = run once)"),
     include_existing: bool = typer.Option(
         False,
@@ -453,125 +514,77 @@ def auto(
     is passed. Skips group threads unless --groups is passed. Use --poll to
     keep running. {user}/{name} are substituted in replies.
     """
-    rules = []
-    for r in on:
-        if "=" not in r:
-            err(f"Bad --on rule '{r}' — use 'trigger=reply text'")
-            raise typer.Exit(1)
-        k, v = r.split("=", 1)
-        rules.append((k.casefold(), v))
+    rules = _parse_rules(on)
     if not rules and not fallback:
-        err("Nothing to reply with — pass --on 'trigger=reply' and/or --fallback 'msg'")
-        raise typer.Exit(1)
-    for t in [fallback or "", *(v for _, v in rules)]:
-        try:
-            validate_template(t)
-        except ValueError as e:
-            err(str(e))
-            raise typer.Exit(1)
-
+        raise CliError("Nothing to reply with — pass --on 'trigger=reply' and/or --fallback 'msg'", "usage")
+    _check_templates(fallback or "", *(reply for _, reply in rules))
     log = log or state_path("dm_auto_state")
-    first_run = not log.exists()
-    state = load_json(log)
-
     cl = get_client()
     me = str(cl.user_id)
 
-    def pick_reply(body: str):
-        b = body.casefold()
-        for k, v in rules:
-            if k in b:
-                return v
-        return fallback
+    def reply_for(thread, message) -> tuple[str, str, Optional[str]]:
+        body = getattr(message, "text", "") or ""
+        template = next((r for k, r in rules if k in body.casefold()), fallback)
+        uname, fname = dm_sender(thread, message)
+        return uname, body, render_template(template, uname, fname) if template else None
 
-    passes = 0
-    backoff = 0
-    while True:
-        passes += 1
-        try:
-            thrs = cl.direct_threads(amount=threads)
-            backoff = 0
-        except (requests.RequestException, OSError) as e:
-            if not poll:
-                raise
-            backoff = min(max(backoff * 2, poll, 10), 300)
-            warn(f"[pass {passes}] transient network error ({e}) — retrying in {backoff}s")
-            time.sleep(backoff)
-            continue
-        except ClientError as e:
-            if poll:
-                backoff = min(max(backoff * 2, poll, 10), 300)
-                warn(f"[pass {passes}] could not fetch threads ({e}) — retrying in {backoff}s")
-                time.sleep(backoff)
-                continue
-            err(f"Could not fetch threads: {e}")
-            raise typer.Exit(1)
+    def read_threads() -> list:
+        return cl.direct_threads(amount=threads)
 
-        if first_run and not include_existing and not dry_run:
-            for t in thrs:
-                messages = getattr(t, "messages", None) or []
-                if messages:
-                    state[str(t.id)] = str(messages[0].id)
-            save_json(log, state)
+    if dry_run:
+        plan = [reply_for(t, last) for t, last in _new_inbound(read_threads(), load_json(log), me, groups)]
+        if want_json(False):
+            ok(f"{len(plan)} new message(s)", replies=[{"user": u, "text": b, "reply": r} for u, b, r in plan])
+            return
+        for uname, body, reply in plan:
+            console.print(f"  @{uname}: '{body[:50]}' → '{(reply or '<no match — skipped>')[:50]}'", markup=False)
+        if not plan:
+            info("No new inbound messages.")
+        return
+
+    sender = DmSender(cl, delay, jitter, daily_limit)
+    with single_run(log):
+        state = load_json(log)
+        baseline = not log.exists() and not include_existing
+        for pass_n in itertools.count(1):
+            found = fetch(read_threads, poll)
+            if baseline:
+                state.update({str(t.id): str(t.messages[0].id) for t in found if getattr(t, "messages", None)})
+                save_json(log, state)
+                ok(
+                    f"Baseline saved for {len(state)} thread(s) — future runs will reply only to new messages "
+                    "(pass --include-existing to reply to existing threads)."
+                )
+                baseline = False
+            else:
+                _reply_all(sender, _new_inbound(found, state, me, groups), reply_for, state, log, pass_n)
             persist_session(cl)
-            first_run = False
-            ok(
-                f"Baseline saved for {len(state)} thread(s) — future runs will reply only to new messages "
-                "(pass --include-existing to reply to existing threads)."
-            )
             if not poll:
                 return
             time.sleep(poll)
-            continue
 
-        new_msgs = []
-        for t in thrs:
-            if not groups and len(getattr(t, "users", [])) > 1:
+
+def _to_thread(text: str, thread_id: str) -> tuple[str, dict]:
+    return text, {"thread_ids": [int(thread_id)]}
+
+
+def _reply_all(sender, new, reply_for, state, log, pass_n) -> None:
+    if not new:
+        info(f"[pass {pass_n}] no new inbound messages.")
+    for t, last in new:
+        tid = str(t.id)
+        uname, _, reply = reply_for(t, last)
+        if reply:
+            try:
+                sender.send(partial(_to_thread, reply, tid))
+            except DailyLimitReached as e:
+                warn(str(e))
+                return  # these threads stay unanswered in the log, so a later pass replies
+            except Exception as e:
+                if not is_instagram_error(e):
+                    raise
+                warn(f"thread {tid} reply failed: {e}")
                 continue
-            messages = getattr(t, "messages", None) or []
-            if not messages:
-                continue
-            last = messages[0]
-            if str(getattr(last, "user_id", "")) == me:
-                continue
-            tid = str(t.id)
-            if state.get(tid) == str(last.id):
-                continue
-            new_msgs.append((t, last))
-        if not new_msgs:
-            info(f"[pass {passes}] no new inbound messages.")
-        sent_count = 0
-        for t, last in new_msgs:
-            body = getattr(last, "text", "") or ""
-            reply = pick_reply(body)
-            tid = str(t.id)
-            uname, fname = dm_sender(t, last)
-            rendered = render_template(reply, uname, fname) if reply else None
-            if dry_run:
-                console.print(
-                    f"  @{uname}: '{body[:50]}' → '{(rendered or '<no match — skipped>')[:50]}'",
-                    markup=False,
-                )
-                continue
-            if rendered:
-                if sent_count > 0 and (delay or jitter):
-                    wait = delay + (random.uniform(0, jitter) if jitter else 0)
-                    info(f"  waiting {wait:.0f}s…")
-                    time.sleep(wait)
-                try:
-                    cl.direct_send(rendered, thread_ids=[int(t.id)])
-                    sent_count += 1
-                    ok(f"replied to @{uname} in thread {tid}")
-                except (FeedbackRequired, RateLimitError):
-                    err("Action-blocked — stopping.")
-                    persist_session(cl)
-                    raise typer.Exit(1)
-                except ClientError as e:
-                    warn(f"thread {tid} reply failed: {e}")
-                    continue
-            state[tid] = str(last.id)
-            save_json(log, state)
-        persist_session(cl)
-        if dry_run or not poll:
-            return
-        time.sleep(poll)
+            ok(f"replied to @{uname} in thread {tid}", user=uname, thread=tid)
+        state[tid] = str(last.id)
+        save_json(log, state)

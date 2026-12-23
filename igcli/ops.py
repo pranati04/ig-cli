@@ -8,25 +8,20 @@ objects; rendering and error translation are left to the interface layer.
 from __future__ import annotations
 
 import string
+from typing import TYPE_CHECKING, NoReturn
 
-from instagrapi.exceptions import (
-    ChallengeRequired,
-    ClientError,
-    ClientGraphqlError,
-    ClientLoginRequired,
-    LoginRequired,
-    ReloginAttemptExceeded,
-)
-from instagrapi.extractors import extract_media_v1
-from instagrapi.types import Location
-
-from .client import IgClient
+from .errors import is_account_stop, is_auth_error
 from .util import extract_medias, geocode_place, resolve_media_pk, resolve_user_id
 
-_AUTH_ERRORS = (ChallengeRequired, ClientLoginRequired, LoginRequired, ReloginAttemptExceeded)
+if TYPE_CHECKING:
+    from instagrapi.types import Location
+
+    from .igclient import IgClient
 
 
-def _raise_endpoint_failure(message: str, error: Exception | None) -> None:
+def _raise_endpoint_failure(message: str, error: Exception | None) -> NoReturn:
+    from instagrapi.exceptions import ClientError
+
     if error is None:
         raise ClientError(message)
     if isinstance(error, ClientError):
@@ -36,6 +31,8 @@ def _raise_endpoint_failure(message: str, error: Exception | None) -> None:
 
 def timeline_medias(cl: IgClient, count: int) -> list:
     """Home-feed posts as Media objects."""
+    from instagrapi.extractors import extract_media_v1
+
     data = cl.get_timeline_feed()
     return [
         extract_media_v1(i["media_or_ad"])
@@ -48,7 +45,9 @@ def search_users(cl: IgClient, query: str) -> list:
     """User search with the web-endpoint fallback (app endpoint is degraded)."""
     try:
         return cl.search_users(query)
-    except Exception:
+    except Exception as e:
+        if is_account_stop(e):
+            raise
         return cl.web_search_users(query)
 
 
@@ -60,6 +59,8 @@ def _web_topsearch_graphql(cl: IgClient, query: str) -> dict:
     (doc_id 40560838120170065) is the smaller API variant. Both return the same
     xdt_api__v1__fbsearch__topsearch_connection object.
     """
+    from instagrapi.exceptions import ClientGraphqlError
+
     variables = {
         "data": {
             "context": "blended",
@@ -117,15 +118,18 @@ def top_search(cl: IgClient, query: str) -> dict | list:
     for method in attempts:
         try:
             return method(query)
-        except _AUTH_ERRORS:
-            raise
         except Exception as exc:
+            if is_auth_error(exc):
+                raise
             last_error = exc
     _raise_endpoint_failure("Top search failed on all replacement endpoints", last_error)
 
 
 def _web_locations_graphql(cl: IgClient, query: str, lat: float, lng: float) -> list[Location]:
     """Location search through PolarisAPILocationSearchQuery (doc_id 39936483222632937)."""
+    from instagrapi.exceptions import ClientGraphqlError
+    from instagrapi.types import Location
+
     data = cl.public_doc_id_graphql_request(
         "39936483222632937",
         {"request": {"latitude": lat, "longitude": lng, "search_query": query}},
@@ -187,9 +191,9 @@ def search_places(cl: IgClient, query: str) -> list[Location]:
             if found:
                 return found
             last_error = None
-        except _AUTH_ERRORS:
-            raise
         except Exception as exc:
+            if is_auth_error(exc):
+                raise
             last_error = exc
     if last_error is not None:
         _raise_endpoint_failure("Place search failed on all replacement endpoints", last_error)

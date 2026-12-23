@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sys
 import time
@@ -10,25 +9,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None  # type: ignore[assignment]
-
 import typer
-from instagrapi.types import (
-    StoryHashtag,
-    StoryLink,
-    StoryLocation,
-    StoryMention,
-    StoryPoll,
-    UserShort,
-)
 
-from .. import output
-from ..client import friendly_errors, get_client, persist_session
-from ..output import console, err, info, ok
-from ..state import load_state, save_state, state_path
+from .. import output, post_queue
+from ..client import friendly_errors, get_client, persist_session, read_only
+from ..errors import CliError, describe, is_account_stop
+from ..output import console, dump_json, err, info, ok, warn
 from ..util import (
     is_video,
     parse_datetime,
@@ -40,6 +26,8 @@ from ..util import (
 )
 
 app = typer.Typer(help="Publish photos, videos, reels, albums and stories.", no_args_is_help=True)
+
+POST_TYPES = {"photo", "video", "reel", "album", "story"}
 
 CaptionOpt = typer.Option("", "--caption", "-c", help="Caption text ('-' reads stdin)")
 CaptionFileOpt = typer.Option(None, "--caption-file", exists=True, help="Read caption from a file")
@@ -60,6 +48,15 @@ def _common(cl, caption, caption_file, tags, location, at):
 
 
 def _story_extras(cl, mentions, link, hashtag, location=None, poll=None):
+    from instagrapi.types import (
+        StoryHashtag,
+        StoryLink,
+        StoryLocation,
+        StoryMention,
+        StoryPoll,
+        UserShort,
+    )
+
     kwargs = {}
     if mentions:
         kwargs["mentions"] = [
@@ -90,8 +87,7 @@ def _story_extras(cl, mentions, link, hashtag, location=None, poll=None):
     if poll:
         parts = [p.strip() for p in poll.split("|")]
         if len(parts) < 3:
-            err("Poll needs format: --poll 'Question|Option A|Option B'")
-            raise typer.Exit(1)
+            raise CliError("Poll needs format: --poll 'Question|Option A|Option B'", "usage")
         kwargs["polls"] = [
             StoryPoll(
                 question=parts[0],
@@ -102,11 +98,22 @@ def _story_extras(cl, mentions, link, hashtag, location=None, poll=None):
     return kwargs
 
 
+def _posted(kind: str, media, path: str = "p") -> None:
+    url = f"https://instagram.com/{path}/{media.code}/"
+    ok(f"{kind} posted: {url} (pk {media.pk})", url=url, pk=str(media.pk))
+
+
+def _keep_going(yes: bool) -> bool:
+    """Ask a person at a terminal; scripts, agents and cron always go on."""
+    if yes or output.JSON_MODE or not sys.stdin.isatty():
+        return True
+    return typer.confirm("Continue with remaining items?", default=True)
+
+
 def _music_track(cl, query: str):
     tracks = cl.search_music(query)
     if not tracks:
-        err(f"No music found for '{query}'")
-        raise typer.Exit(1)
+        raise CliError(f"No music found for '{query}'", "not_found")
     tr = tracks[0]
     info(f"music: {getattr(tr, 'title', '?')} — {getattr(tr, 'display_artist', '?')}")
     return tr
@@ -136,7 +143,7 @@ def photo(
     else:
         media = cl.photo_upload(path, **kw)
     persist_session(cl)
-    ok(f"Photo posted: https://instagram.com/p/{media.code}/ (pk {media.pk})")
+    _posted("Photo", media, "p")
 
 
 @app.command()
@@ -157,7 +164,7 @@ def video(
         kw["thumbnail"] = thumbnail
     media = cl.video_upload(path, **kw)
     persist_session(cl)
-    ok(f"Video posted: https://instagram.com/p/{media.code}/ (pk {media.pk})")
+    _posted("Video", media, "p")
 
 
 @app.command()
@@ -187,7 +194,7 @@ def reel(
     else:
         media = cl.clip_upload(path, **kw)
     persist_session(cl)
-    ok(f"Reel posted: https://instagram.com/reel/{media.code}/ (pk {media.pk})")
+    _posted("Reel", media, "reel")
 
 
 @app.command()
@@ -214,7 +221,7 @@ def album(
     else:
         media = cl.album_upload(paths, **kw)
     persist_session(cl)
-    ok(f"Album posted: https://instagram.com/p/{media.code}/ (pk {media.pk})")
+    _posted("Album", media, "p")
 
 
 @app.command()
@@ -251,7 +258,7 @@ def story(
     else:
         s = cl.photo_upload_to_story(path, **kw)
     persist_session(cl)
-    ok(f"Story posted (pk {s.pk})")
+    ok(f"Story posted (pk {s.pk})", pk=str(s.pk))
 
 
 @app.command()
@@ -268,7 +275,7 @@ def reshare(
         str(pk), background=background, caption=read_caption(caption, None)
     )
     persist_session(cl)
-    ok(f"Shared {ref} to your story (story pk {s.pk})")
+    ok(f"Shared {ref} to your story (story pk {s.pk})", pk=str(s.pk))
 
 
 @app.command()
@@ -290,62 +297,74 @@ def batch(
     """
     items = json.loads(manifest.read_text())
     if not isinstance(items, list):
-        err("Manifest must be a JSON list.")
-        raise typer.Exit(1)
-
+        raise CliError("Manifest must be a JSON list.", "usage")
     base = manifest.parent
-    valid_types = {"photo", "video", "reel", "album", "story"}
     for i, item in enumerate(items):
-        t = item.get("type")
-        if t not in valid_types:
-            err(f"Item {i}: unknown type {t!r} (expected one of {sorted(valid_types)})")
-            raise typer.Exit(1)
-        paths = item.get("paths") or [item.get("path")]
-        if not all(paths):
-            err(f"Item {i}: missing 'path'/'paths'.")
-            raise typer.Exit(1)
-        for p in paths:
-            if not (base / p).exists():
-                err(f"Item {i}: file not found: {base / p}")
-                raise typer.Exit(1)
+        _check_manifest_item(i, item, base)
 
     if dry_run:
-        ok(f"Manifest OK — {len(items)} item(s).")
-        for i, item in enumerate(items):
-            console.print(f"  {i}: {item['type']} {item.get('path') or item.get('paths')}", markup=False)
+        ok(f"Manifest OK — {len(items)} item(s).", items=len(items))
+        if not output.JSON_MODE:
+            for i, item in enumerate(items):
+                console.print(f"  {i}: {item['type']} {item.get('path') or item.get('paths')}", markup=False)
         return
 
     cl = get_client()
+    failed = 0
     for i, item in enumerate(items):
         info(f"[{i + 1}/{len(items)}] posting {item['type']} …")
         try:
-            m = _post_manifest_item(cl, base, item)
-            if m is not None:
-                ok(f"  https://instagram.com/p/{m.code}/ (pk {m.pk})")
-        except typer.Exit as e:
-            if stop_on_error:
-                raise
-            if not yes and not output.JSON_MODE and sys.stdin.isatty() and not typer.confirm("Continue with remaining items?", default=True):
-                raise typer.Exit(e.exit_code or 1)
+            _report_item(_post_manifest_item(cl, base, item), item=i)
         except Exception as e:
-            err(f"  item {i} failed: {e}")
-            if stop_on_error:
-                raise typer.Exit(1)
-            if not yes and not output.JSON_MODE and sys.stdin.isatty() and not typer.confirm("Continue with remaining items?", default=True):
-                raise typer.Exit(1)
+            problem = describe(e)
+            err(f"  item {i} failed: {problem.message}", problem.code, problem.retryable, item=i)
+            failed += 1
+            if is_account_stop(e) or stop_on_error or not _keep_going(yes):
+                persist_session(cl)
+                raise typer.Exit(1) from e
         persist_session(cl)
         if i < len(items) - 1 and delay:
             time.sleep(delay)
-    ok("Batch complete.")
+    ok(f"Batch complete — {len(items) - failed} posted, {failed} failed.", posted=len(items) - failed, failed=failed)
+    if failed:
+        raise typer.Exit(1)
 
 
-def _post_manifest_item(cl, base: Path, item: dict, native_schedule: bool = True):
-    """Post one manifest item (photo/video/reel/album/story). Returns Media or None."""
+def _check_manifest_item(i: int, item, base: Path) -> None:
+    kind = item.get("type") if isinstance(item, dict) else None
+    if kind not in POST_TYPES:
+        raise CliError(f"Item {i}: unknown type {kind!r} (expected one of {sorted(POST_TYPES)})", "usage")
+    paths = item.get("paths") or [item.get("path")]
+    if not all(paths):
+        raise CliError(f"Item {i}: missing 'path'/'paths'.", "usage")
+    if kind == "album" and len(paths) < 2:
+        raise CliError(f"Item {i}: an album needs 2+ files in 'paths'.", "usage")
+    if kind != "album" and not item.get("path"):
+        raise CliError(f"Item {i}: a {kind} needs one file in 'path'.", "usage")
+    for p in paths:
+        if not (base / p).exists():
+            raise CliError(f"Item {i}: file not found: {base / p}", "usage")
+    if item.get("at"):
+        parse_datetime(str(item["at"]))
+
+
+def _report_item(posted: dict, **extra) -> None:
+    ok(f"  {posted.get('url') or 'story pk ' + posted['pk']}", **posted, **extra)
+
+
+def _post_manifest_item(cl, base: Path, item: dict, native_schedule: bool = True) -> dict:
+    """Post one manifest item. Returns {"pk"} for a story, {"pk", "url"} for the rest."""
+    if item["type"] == "story":
+        return {"pk": str(_post_story_item(cl, base, item).pk)}
+    media = _post_feed_item(cl, base, item, native_schedule)
+    return {"pk": str(media.pk), "url": f"https://instagram.com/p/{media.code}/"}
+
+
+def _post_feed_item(cl, base: Path, item: dict, native_schedule: bool):
     t = item["type"]
     cap = item.get("caption", "")
     tags = parse_usertags(cl, item.get("tags", []))
-    # for stories the location is a sticker (handled in _story_extras), not a geo tag
-    loc = resolve_location(cl, item["location"]) if item.get("location") and t != "story" else None
+    loc = resolve_location(cl, item["location"]) if item.get("location") else None
     at = parse_datetime(item["at"]) if (native_schedule and item.get("at")) else None
     tr = _music_track(cl, item["music"]) if item.get("music") else None
     if t == "photo":
@@ -356,8 +375,7 @@ def _post_manifest_item(cl, base: Path, item: dict, native_schedule: bool = True
         return cl.photo_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
     if t == "video":
         if tr:
-            err("Music is not supported on feed videos — post as a reel instead.")
-            raise typer.Exit(1)
+            raise CliError("Music is not supported on feed videos — post as a reel instead.", "usage")
         return cl.video_upload(base / item["path"], cap, usertags=tags, location=loc, schedule_at=at)
     if t == "reel":
         if tr:
@@ -365,37 +383,29 @@ def _post_manifest_item(cl, base: Path, item: dict, native_schedule: bool = True
                 base / item["path"], cap, track=tr, usertags=tags, location=loc, product="music_in_feed",
             )
         return cl.clip_upload(base / item["path"], cap, usertags=tags, location=loc)
-    if t == "album":
-        paths = [base / p for p in item["paths"]]
-        if tr:
-            return cl.album_upload_with_music(paths, cap, track=tr, usertags=tags, location=loc, schedule_at=at)
-        return cl.album_upload(paths, cap, usertags=tags, location=loc, schedule_at=at)
+    paths = [base / p for p in item["paths"]]
+    if tr:
+        return cl.album_upload_with_music(paths, cap, track=tr, usertags=tags, location=loc, schedule_at=at)
+    return cl.album_upload(paths, cap, usertags=tags, location=loc, schedule_at=at)
+
+
+def _post_story_item(cl, base: Path, item: dict):
+    cap = item.get("caption", "")
+    tr = _music_track(cl, item["music"]) if item.get("music") else None
+    # for stories the location is a sticker, not a geo tag
     extras = _story_extras(
-        cl, item.get("mention", []), item.get("link"), item.get("hashtag"),
-        item.get("location") if t == "story" else None, item.get("poll"),
+        cl, item.get("mention", []), item.get("link"), item.get("hashtag"), item.get("location"), item.get("poll"),
     )
     path = base / item["path"]
     if tr:
         if is_video(path):
-            s = cl.video_upload_to_story_with_music(path, cap, track=tr, **extras)
-        else:
-            s = cl.photo_upload_to_story_with_music(
-                path, cap, track=tr, duration=float(item.get("duration", 15.0)), **extras
-            )
-    elif is_video(path):
-        s = cl.video_upload_to_story(path, cap, **extras)
-    else:
-        s = cl.photo_upload_to_story(path, cap, **extras)
-    ok(f"  story pk {s.pk}")
-    return None
-
-
-def _load_queue() -> list:
-    return load_state("post_queue", [])
-
-
-def _save_queue(items: list) -> None:
-    save_state("post_queue", items)
+            return cl.video_upload_to_story_with_music(path, cap, track=tr, **extras)
+        return cl.photo_upload_to_story_with_music(
+            path, cap, track=tr, duration=float(item.get("duration", 15.0)), **extras
+        )
+    if is_video(path):
+        return cl.video_upload_to_story(path, cap, **extras)
+    return cl.photo_upload_to_story(path, cap, **extras)
 
 
 @app.command(name="queue-add")
@@ -419,26 +429,20 @@ def queue_add(
     this keeps the post in a local queue until `post queue-run` fires it.
     Run queue-run from cron/launchd/an agent for hands-off scheduling.
     """
-    if type_ not in {"photo", "video", "reel", "album", "story"}:
-        err(f"Unknown type '{type_}' — photo|video|reel|album|story")
-        raise typer.Exit(1)
+    if type_ not in POST_TYPES:
+        raise CliError(f"Unknown type '{type_}' — photo|video|reel|album|story", "usage")
     if type_ == "album" and len(paths) < 2:
-        err("Album posts need 2+ files — repeat --path.")
-        raise typer.Exit(1)
+        raise CliError("Album posts need 2+ files — repeat --path.", "usage")
     if type_ != "album" and len(paths) != 1:
-        err(f"A {type_} post takes exactly one --path file.")
-        raise typer.Exit(1)
+        raise CliError(f"A {type_} post takes exactly one --path file.", "usage")
     if music and type_ == "video":
-        err("Music is not supported on feed videos — use --type reel instead.")
-        raise typer.Exit(1)
+        raise CliError("Music is not supported on feed videos — use --type reel instead.", "usage")
     if poll and type_ != "story":
-        err("--poll is a story sticker — it only applies to --type story.")
-        raise typer.Exit(1)
+        raise CliError("--poll is a story sticker — it only applies to --type story.", "usage")
     if poll:
         parts = [p.strip() for p in poll.split("|")]
         if len(parts) != 3 or not all(parts):
-            err("--poll must be 'Question|Opt A|Opt B' (exactly two options).")
-            raise typer.Exit(1)
+            raise CliError("--poll must be 'Question|Opt A|Opt B' (exactly two options).", "usage")
     at_dt = parse_datetime(at)
     item = {
         "type": type_,
@@ -466,40 +470,52 @@ def queue_add(
         item["poll"] = poll
     if music:
         item["music"] = music
-    q = _load_queue()
-    q.append(item)
-    _save_queue(q)
-    ok(f"Queued {type_} for {at_dt} — {len(q)} item(s) in queue. Run `ig post queue-run` when due.")
+    q = post_queue.update(lambda items: [*items, item])
+    ok(
+        f"Queued {type_} for {at_dt} — {len(q)} item(s) in queue. Run `ig post queue-run` when due.",
+        index=len(q) - 1, at=item["at"],
+    )
 
 
 @app.command(name="queue")
 @friendly_errors
+@read_only(deny=("clear_done",))
 def queue_list(clear_done: bool = typer.Option(False, "--clear-done", help="Drop completed items")):
     """List the local post queue."""
-    q = _load_queue()
     if clear_done:
-        q = [i for i in q if not i.get("done")]
-        _save_queue(q)
-        ok("Cleared completed items.")
-    if not q:
+        post_queue.update(lambda items: [i for i in items if not i.get("done")])
+        info("Cleared completed items.")
+    q = post_queue.load()
+    with post_queue.run_lock() as idle:
+        rows = [{"index": i, "state": post_queue.status(item, run_active=not idle), **item} for i, item in enumerate(q)]
+    if output.JSON_MODE:
+        dump_json(rows)
+        return
+    if not rows:
         console.print("Queue is empty.")
         return
-    for i, item in enumerate(q):
-        if item.get("done"):
-            status = "✓ done"
-        elif item.get("status") == "in_progress":
-            status = "running"
-        elif item.get("status") == "failed":
-            status = f"fail({item.get('attempts', 1)})"
-        elif _queue_due(item):
-            status = "DUE"
-        else:
-            status = "waiting"
-        f = item.get("path") or ",".join(Path(p).name for p in item.get("paths", []))
+    labels = {"done": "✓ done", "due": "DUE"}
+    for row in rows:
+        state = f"fail({row.get('attempts', 1)})" if row["state"] == "failed" else labels.get(row["state"], row["state"])
+        files = ",".join(Path(p).name for p in row.get("paths") or [row.get("path") or "?"])
         console.print(
-            f"  [{i}] {status:8} {item['at']}  {item['type']:6} {Path(f).name}  {(item.get('caption') or '')[:30]}",
+            f"  [{row['index']}] {state:11} {row.get('at')}  {row['type']:6} {files}  {(row.get('caption') or '')[:30]}",
             markup=False,
         )
+    if any(row["state"] == "interrupted" for row in rows):
+        warn(INTERRUPTED_HELP)
+
+
+INTERRUPTED_HELP = (
+    "An interrupted post may already be live. Check your profile, then use "
+    "`ig post queue-retry N` to post it again or `ig post queue-rm N` to drop it."
+)
+
+
+def _check_indexes(indexes: list[int], items: list[dict]) -> None:
+    bad = [i for i in indexes if i < 0 or i >= len(items)]
+    if bad:
+        raise CliError(f"No queue item(s) at index {bad} — see `ig post queue`.", "not_found")
 
 
 @app.command(name="queue-rm")
@@ -509,59 +525,48 @@ def queue_remove(
     all_items: bool = typer.Option(False, "--all", help="Clear the entire queue"),
 ):
     """Remove item(s) from the queue — `ig post queue-rm 0 2` or `--all`."""
-    q = _load_queue()
+    if not indexes and not all_items:
+        raise CliError("Pass index(es) to remove, or --all. See `ig post queue`.", "usage")
+    removed: list[tuple[int, dict]] = []
+
+    def remove(items: list[dict]) -> list[dict]:
+        _check_indexes(indexes or [], items)
+        drop = set(range(len(items))) if all_items else set(indexes)
+        removed.extend((i, items[i]) for i in sorted(drop))
+        return [item for i, item in enumerate(items) if i not in drop]
+
+    post_queue.update(remove)
     if all_items:
-        _save_queue([])
-        ok(f"Cleared {len(q)} item(s).")
+        ok(f"Cleared {len(removed)} item(s).", removed=len(removed))
         return
-    indexes = indexes or []
-    if not indexes:
-        err("Pass index(es) to remove, or --all. See `ig post queue`.")
-        raise typer.Exit(1)
-    bad = [i for i in indexes if i < 0 or i >= len(q)]
-    if bad:
-        err(f"No queue item(s) at index {bad} — see `ig post queue`.")
-        raise typer.Exit(1)
-    for i in sorted(set(indexes), reverse=True):
-        removed = q.pop(i)
-        ok(f"Removed [{i}] {removed['type']} @ {removed.get('at')}")
-    _save_queue(q)
+    for i, item in removed:
+        ok(f"Removed [{i}] {item['type']} @ {item.get('at')}", index=i)
 
 
-def _queue_due(item: dict, max_attempts: int = 3) -> bool:
-    if item.get("done") or item.get("status") == "in_progress":
-        return False
-    if max_attempts > 0 and item.get("attempts", 0) >= max_attempts:
-        return False
-    try:
-        return datetime.fromisoformat(item["at"]).replace(tzinfo=None) <= datetime.now()
-    except (KeyError, ValueError):
-        return False
+@app.command(name="queue-retry")
+@friendly_errors
+def queue_retry(indexes: list[int] = typer.Argument(..., help="Queue index(es) from `post queue`")):
+    """Put failed or interrupted item(s) back in the queue.
 
+    An interrupted item may already be live, so check your profile first.
+    """
+    reset: list[int] = []
 
-@contextlib.contextmanager
-def _queue_lock():
-    """Exclusive non-blocking lock so overlapping cron runs never double-post."""
-    lock_path = state_path("post_queue").with_suffix(".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fh = lock_path.open("a+")
-    acquired = False
-    try:
-        if fcntl is not None:
-            try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                acquired = True
-            except BlockingIOError:
-                yield False
-                return
-        else:
-            acquired = True
-        yield True
-    finally:
-        if acquired and fcntl is not None:
-            with contextlib.suppress(OSError):
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        fh.close()
+    def requeue(items: list[dict]) -> None:
+        _check_indexes(indexes, items)
+        for i in sorted(set(indexes)):
+            if items[i].get("done"):
+                raise CliError(f"Item [{i}] is already posted.", "usage")
+            items[i].pop("status", None)
+            items[i]["attempts"] = 0
+            reset.append(i)
+
+    with post_queue.run_lock() as idle:
+        if not idle:
+            raise CliError("A queue-run is active — retry when it has finished.", "busy")
+        post_queue.update(requeue)
+    for i in reset:
+        ok(f"Item [{i}] is back in the queue.", index=i)
 
 
 @app.command(name="queue-run")
@@ -578,51 +583,65 @@ def queue_run(
     Designed for cron/launchd/agents: `*/15 * * * * ig post queue-run`.
     Takes an exclusive file lock so overlapping cron runs never double-post,
     marks items in_progress before uploading, and caps retries via --max-attempts.
+    Stops at once when Instagram blocks or rate-limits the account.
     """
-    with _queue_lock() as locked:
+    with post_queue.run_lock() as locked:
         if not locked:
             info("Another queue-run is already active — skipping.")
             return
-        q = _load_queue()
-        due = [
-            (i, it)
-            for i, it in enumerate(q)
-            if (all_items and not it.get("done") and it.get("status") != "in_progress")
-            or _queue_due(it, max_attempts=max_attempts)
-        ]
+        # we hold the run lock, so an item still in_progress belongs to a run that died mid-upload
+        items = post_queue.update(_mark_interrupted)
+        if any(i.get("status") == "interrupted" for i in items):
+            warn(INTERRUPTED_HELP)
+        if all_items:
+            due = [i for i in items if not i.get("done") and i.get("status") != "interrupted"]
+        else:
+            due = [i for i in items if post_queue.is_due(i, max_attempts=max_attempts)]
         if not due:
-            ok("Nothing due.")
+            ok("Nothing due.", posted=0, failed=0)
             return
-        cl = get_client()
-        for _idx, item in due:
-            info(f"posting queued {item['type']} (was scheduled {item.get('at')}) …")
-            item["status"] = "in_progress"
-            item["attempts"] = int(item.get("attempts", 0)) + 1
-            _save_queue(q)
-            try:
-                m = _post_manifest_item(cl, Path(item.get("base") or "."), item, native_schedule=False)
-                item["done"] = True
-                item["status"] = "done"
-                item["posted_at"] = datetime.now().isoformat(timespec="seconds")
-                if m is not None:
-                    item["result"] = f"https://instagram.com/p/{m.code}/"
-                    ok(f"  {item['result']}")
-            except typer.Exit as e:
-                item["status"] = "failed"
-                item.setdefault("errors", []).append(f"exit {e.exit_code}")
-                _save_queue(q)
-                if not yes and not output.JSON_MODE and sys.stdin.isatty() and not typer.confirm("Continue?", default=True):
-                    raise typer.Exit(e.exit_code or 1)
-            except Exception as e:
-                item["status"] = "failed"
-                item.setdefault("errors", []).append(str(e)[:200])
-                _save_queue(q)
-                err(f"  failed: {e}")
-                if not yes and not output.JSON_MODE and sys.stdin.isatty() and not typer.confirm("Continue?", default=True):
-                    raise typer.Exit(1)
-            _save_queue(q)
-            persist_session(cl)
-        ok("Queue run complete.")
+        failed = _run_queue(get_client(), due, yes)
+        ok(f"Queue run complete — {len(due) - failed} posted, {failed} failed.", posted=len(due) - failed, failed=failed)
+
+
+def _mark_interrupted(items: list[dict]) -> None:
+    for item in items:
+        if item.get("status") == "in_progress":
+            item["status"] = "interrupted"
+
+
+def _run_queue(cl, due: list[dict], yes: bool) -> int:
+    failed = 0
+    for item in due:
+        info(f"posting queued {item['type']} (was scheduled {item.get('at')}) …")
+        tries = int(item.get("attempts", 0))
+        post_queue.patch(item["id"], status="in_progress", attempts=tries + 1)
+        try:
+            posted = _post_manifest_item(cl, Path(item.get("base") or "."), item, native_schedule=False)
+        except Exception as e:
+            problem = describe(e)
+            stop = is_account_stop(e)
+            post_queue.patch(
+                item["id"],
+                status="failed",
+                # a blocked account is not this post's fault, so it keeps its attempts
+                attempts=tries if stop else tries + 1,
+                errors=[*item.get("errors", []), problem.message[:200]],
+            )
+            err(f"  failed: {problem.message}", problem.code, problem.retryable, id=item["id"])
+            failed += 1
+            if stop or not _keep_going(yes):
+                persist_session(cl)
+                raise typer.Exit(1) from e
+        else:
+            post_queue.patch(
+                item["id"],
+                status="done", done=True, result=posted.get("url") or f"story {posted['pk']}",
+                posted_at=datetime.now().isoformat(timespec="seconds"),
+            )
+            _report_item(posted, id=item["id"])
+        persist_session(cl)
+    return failed
 
 
 @app.command()

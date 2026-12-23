@@ -13,11 +13,16 @@ accounts).
 
 - **Always use `ig --json <cmd>`** — compact slim JSON (pk, url, user, caption,
   counts). `--full` = raw model dumps. `IGCLI_JSON=1` also works.
-- Errors: `{"ok": false, "error": "..."}` on stderr + exit 1.
+- `--fields url,likes,user.username` keeps only those fields.
+- Errors: `{"ok": false, "error": "...", "code": "...", "retryable": bool}` on stderr;
+  exit 1 = failed, 2 = wrong usage. Branch on `code`: `auth_required`/`challenge_required`
+  → ask the owner to log in; `rate_limited` → wait; `action_blocked` → stop all writes.
+- `--read-only` (or `IGCLI_READ_ONLY=1`) refuses every write. Use it when only browsing.
 - stdout in --json mode is newline-delimited JSON (NDJSON) — parse line-by-line.
 - Refs: posts accept URL/shortcode/pk; users accept username (`me` = self).
 - `--dry-run` exists on bulk automation ops (`dm blast`, `dm watch`, `dm auto`, `post batch`) — use it first.
-- `ig <group> <cmd> --help` for options; `ig agent-guide` = one-page cheat sheet.
+- `ig <group> <cmd> --help` for options; `ig agent-guide` = one-page cheat sheet;
+  `ig schema [GROUP]` = every option as JSON; `ig doctor` = setup check.
 
 ## Auth
 
@@ -25,8 +30,8 @@ accounts).
 ig auth login                 # interactive; 2FA accepts app/SMS/8-digit backup code
                               # or press Enter after approving "Was this you?" in-app
 ig auth login --web           # force web endpoint (when app login is version-gated)
-ig auth login --sessionid X   # import browser cookie
-ig auth status                # verify session
+ig auth login --sessionid -   # import browser cookie (prompt or stdin)
+ig auth status | list         # verify session | saved accounts
 ```
 
 ## Cookbook
@@ -65,8 +70,9 @@ ig post batch manifest.json --delay 300 --dry-run
 ### Schedule (local queue — native --at is pro-accounts-only)
 ```bash
 ig post queue-add -t photo -p f.jpg --at "2026-12-01 09:00" -c "cap"
-ig post queue                            # list (waiting/DUE/done)
+ig post queue                            # list (waiting/due/done/failed/interrupted)
 ig post queue-rm 0 | --all
+ig post queue-retry 0                    # failed/interrupted; an interrupted post may be live, check first
 ig post queue-run                        # fire due items; cron: */15 * * * * ig post queue-run
 ```
 
@@ -101,8 +107,10 @@ dm_watch_sent,dm_auto_state}.json` — reruns skip processed users/messages;
 
 ## Safety
 
-- Writes can trigger action-blocks: keep blast `--limit` ≤ 50/day,
-  `--delay` ≥ 60s. `FeedbackRequired` = stop immediately.
+- Writes can trigger action-blocks: keep `--delay` ≥ 60s for DMs. `blast`/`watch` stop at
+  50 automated DMs per 24h per profile (`--daily-limit`); do not raise it unasked.
+- Bulk commands skip a bad target and stop on a block, rate limit or expired login;
+  `pending` in the error lists what is left. Do not retry `action_blocked`.
 - Downloads are read-only — safe at volume.
 - `needs_upgrade`/`challenge_required`/`login_required` errors → re-run
   `ig auth login`, not a code bug.

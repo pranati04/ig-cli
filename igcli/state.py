@@ -9,14 +9,13 @@ automation state. The default profile keeps the original unsuffixed names
 
 from __future__ import annotations
 
-import contextlib
 import json
-import os
-import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from . import client
+from .storage import file_lock, write_json
 
 
 class StateCorruptError(RuntimeError):
@@ -52,25 +51,22 @@ def load_json(path: Path, default: Any = None) -> Any:
 
 
 def save_json(path: Path, data: Any) -> None:
-    """Atomically write JSON with 0600 permissions (temp file + os.replace)."""
+    write_json(path, data)
+
+
+def update_json(path: Path, change: Callable[[Any], Any], default: Any = None) -> Any:
+    """Read, change and write a state file under a lock; returns the new value.
+
+    Every writer goes through here, so two igcli processes never overwrite
+    each other's changes. `change` may mutate its argument or return a new value.
+    """
     p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(data, indent=2)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
-    try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, p)
-        if not hasattr(os, "fchmod"):
-            os.chmod(p, 0o600)
-    except Exception:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name)
-        raise
+    with file_lock(p.with_suffix(".mutex")):
+        data = load_json(p, default)
+        result = change(data)
+        data = data if result is None else result
+        write_json(p, data)
+        return data
 
 
 def load_state(name: str, default: Any = None) -> Any:

@@ -29,5 +29,8 @@ jobs:
       - name: Ruff
         run: ruff check igcli/ tests/
 
+      - name: Mypy
+        run: mypy
+
       - name: Pytest (offline — no network, no Instagram account needed)
-        run: pytest -q --cov=igcli --cov-fail-under=40
+        run: pytest -q --cov=igcli --cov-fail-under=70

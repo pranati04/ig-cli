@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections.abc import Callable, Iterable
 from typing import Any, Optional
@@ -16,8 +17,25 @@ from rich.table import Table
 # MCP server, where stdout is the protocol channel and must stay clean.
 _ALL_STDERR = os.environ.get("IGCLI_CONSOLE_STDERR", "").lower() in {"1", "true", "yes"}
 
-console = Console(stderr=_ALL_STDERR)
-err_console = Console(stderr=True)
+# Captions, comments and DMs are written by strangers. Terminal control
+# characters in them could move the cursor, retitle the window or write to the
+# clipboard, so they never reach the terminal. Tab and newline stay.
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def strip_control(text: str) -> str:
+    return _CONTROL_CHARS.sub("", text)
+
+
+class SafeConsole(Console):
+    """Console that drops terminal control characters from printed strings."""
+
+    def print(self, *objects: Any, **kwargs: Any) -> None:
+        super().print(*(strip_control(o) if isinstance(o, str) else o for o in objects), **kwargs)
+
+
+console = SafeConsole(stderr=_ALL_STDERR)
+err_console = SafeConsole(stderr=True)
 
 MEDIA_TYPES = {1: "photo", 2: "video", 8: "album"}
 
@@ -25,11 +43,13 @@ MEDIA_TYPES = {1: "photo", 2: "video", 8: "album"}
 JSON_MODE = os.environ.get("IGCLI_JSON", "").lower() in {"1", "true", "yes"}
 # Full mode: dump complete instagrapi models instead of slim schemas.
 FULL_MODE = os.environ.get("IGCLI_FULL", "").lower() in {"1", "true", "yes"}
+# Keep only these (dotted) keys of each result, e.g. ["url", "user.username"].
+FIELDS: list[str] = []
 
 
 def esc(text: Any) -> str:
     """Escape untrusted text before passing to Rich with markup enabled."""
-    return _rich_escape("" if text is None else str(text))
+    return _rich_escape("" if text is None else strip_control(str(text)))
 
 
 def _write_json(payload: Any, *, stderr: bool = False) -> None:
@@ -46,9 +66,10 @@ def set_json_mode(json_mode: bool, full_mode: bool) -> None:
     FULL_MODE = full_mode
 
 
-def ok(msg: str) -> None:
+def ok(msg: str, **data: Any) -> None:
+    """Report success. `data` adds structured fields to the JSON result."""
     if JSON_MODE:
-        _write_json({"ok": True, "message": msg})
+        _write_json({"ok": True, "message": msg, **data})
     else:
         console.print(f"[green]✓[/green] {esc(msg)}")
 
@@ -58,9 +79,9 @@ def info(msg: str) -> None:
     (err_console if JSON_MODE else console).print(msg, markup=False)
 
 
-def err(msg: str) -> None:
+def err(msg: str, code: str = "error", retryable: bool = False, **data: Any) -> None:
     if JSON_MODE:
-        _write_json({"ok": False, "error": msg}, stderr=True)
+        _write_json({"ok": False, "error": msg, "code": code, "retryable": retryable, **data}, stderr=True)
     else:
         err_console.print(f"[red]✗[/red] {esc(msg)}")
 
@@ -98,7 +119,7 @@ def slim_media(m) -> dict:
         "pk": str(m.pk),
         "code": m.code,
         "url": f"https://instagram.com/p/{m.code}/",
-        "type": MEDIA_TYPES.get(getattr(m, "media_type", None), "?"),
+        "type": MEDIA_TYPES.get(getattr(m, "media_type", 0), "?"),
         "product_type": getattr(m, "product_type", None),
         "user": _u(getattr(m, "user", None)),
         "caption": getattr(m, "caption_text", "") or "",
@@ -143,7 +164,16 @@ def slim_comment(c) -> dict:
     }
 
 
-def slim_thread(t) -> dict:
+def _is_unread(t, last, me: Optional[str]) -> Optional[bool]:
+    """instagrapi threads have no `unread` field, so derive it from read receipts."""
+    if not hasattr(t, "is_seen") or me is None:
+        return getattr(t, "unread", None)
+    if last is None or str(getattr(last, "user_id", "")) == str(me):
+        return False
+    return not t.is_seen(str(me))
+
+
+def slim_thread(t, me: Optional[str] = None) -> dict:
     last = t.messages[0] if getattr(t, "messages", None) else None
     return {
         "id": str(t.id),
@@ -156,7 +186,7 @@ def slim_thread(t) -> dict:
         }
         if last
         else None,
-        "unread": getattr(t, "unread", None),
+        "unread": _is_unread(t, last, me),
     }
 
 
@@ -185,8 +215,23 @@ def _apply_slim(obj: Any, slim: Optional[Callable]) -> Any:
     return slim(obj)
 
 
+def _pick(doc: Any, fields: list[str]) -> Any:
+    if isinstance(doc, list):
+        return [_pick(d, fields) for d in doc]
+    if not isinstance(doc, dict):
+        return doc
+    out = {}
+    for field in fields:
+        value: Any = doc
+        for part in field.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        out[field] = value
+    return out
+
+
 def dump_json(obj: Any, slim: Optional[Callable] = None) -> None:
-    _write_json(_apply_slim(obj, slim))
+    doc = _apply_slim(obj, slim)
+    _write_json(_pick(doc, FIELDS) if FIELDS else doc)
 
 
 def print_or_json(
@@ -208,7 +253,7 @@ def media_table(medias: Iterable[Any]) -> None:
     for m in medias:
         table.add_row(
             str(getattr(m, "pk", "")),
-            esc(MEDIA_TYPES.get(getattr(m, "media_type", None), str(getattr(m, "product_type", "") or "?"))),
+            esc(MEDIA_TYPES.get(getattr(m, "media_type", 0), str(getattr(m, "product_type", "") or "?"))),
             f"@{esc(getattr(getattr(m, 'user', None), 'username', ''))}",
             str(getattr(m, "like_count", "")),
             str(getattr(m, "comment_count", "")),
