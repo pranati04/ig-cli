@@ -8,14 +8,24 @@ from unittest.mock import MagicMock
 import pytest
 
 import igcli.output as _output
+from igcli import client as _client
 
 
 @pytest.fixture(autouse=True)
-def _reset_output_mode():
-    """Prevent --json / --full module globals from leaking between tests."""
-    _output.set_json_mode(False, False)
+def _isolated(monkeypatch, tmp_path_factory):
+    """No test may touch the real config dir, wait for real, or leak global modes."""
+    def reset():
+        _output.set_json_mode(False, False)
+        _output.FIELDS = []
+        _client.READ_ONLY = False
+
+    monkeypatch.setattr("igcli.client.CONFIG_DIR", tmp_path_factory.mktemp("config"))
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    for name in ("IGCLI_PROFILE", "IGCLI_PROXY", "IGCLI_READ_ONLY", "IGCLI_MCP_ALLOW_WRITES", "IGCLI_MCP_READ_ONLY"):
+        monkeypatch.delenv(name, raising=False)
+    reset()
     yield
-    _output.set_json_mode(False, False)
+    reset()
 
 
 @pytest.fixture()

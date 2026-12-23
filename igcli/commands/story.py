@@ -6,9 +6,22 @@ from pathlib import Path
 
 import typer
 
-from ..client import friendly_errors, get_client, persist_session
+from ..client import friendly_errors, get_client, persist_session, read_only
+from ..errors import CliError, is_account_stop
 from ..ops import story_pks_for
-from ..output import console, err, esc, ok, print_or_json, slim_story, slim_user, story_table, user_table, want_json
+from ..output import (
+    console,
+    err,
+    esc,
+    info,
+    ok,
+    print_or_json,
+    slim_story,
+    slim_user,
+    story_table,
+    user_table,
+    want_json,
+)
 from ..util import resolve_user_id
 
 app = typer.Typer(help="Stories: tray, view, download, viewers, delete.", no_args_is_help=True)
@@ -18,6 +31,7 @@ JsonOpt = typer.Option(False, "--json", help="Raw JSON output")
 
 @app.command()
 @friendly_errors
+@read_only()
 def tray(as_json: bool = JsonOpt):
     """Who currently has stories (your stories tray)."""
     cl = get_client()
@@ -35,6 +49,7 @@ def tray(as_json: bool = JsonOpt):
 
 @app.command(name="list")
 @friendly_errors
+@read_only()
 def list_stories(
     username: str = typer.Argument(..., help="Username"),
     as_json: bool = JsonOpt,
@@ -48,6 +63,7 @@ def list_stories(
 
 @app.command()
 @friendly_errors
+@read_only(force={"mark_seen": False})
 def view(
     username: str = typer.Argument(..., help="Username"),
     mark_seen: bool = typer.Option(True, "--seen/--no-seen", help="Mark stories as viewed"),
@@ -61,7 +77,7 @@ def view(
     if mark_seen and stories:
         cl.story_seen([int(s.pk) for s in stories])
     persist_session(cl)
-    if inline:
+    if inline and not want_json(as_json):
         from ..render import show
 
         for s in stories:
@@ -86,23 +102,24 @@ def download(
     out.mkdir(parents=True, exist_ok=True)
     if "instagram.com" in target or "/stories/" in target:
         p = cl.story_download_by_url(target, folder=out)
-        ok(f"Saved {p}")
+        ok(f"Saved {p}", file=str(p))
     elif target.isdigit():
         p = cl.story_download(target, folder=out)
-        ok(f"Saved {p}")
+        ok(f"Saved {p}", file=str(p))
     else:
         stories = cl.user_stories(resolve_user_id(cl, target))
         if not stories:
-            console.print("No active stories.")
+            ok("No active stories.")
             return
         for s in stories:
             p = cl.story_download(str(s.pk), folder=out)
-            ok(f"Saved {p}")
+            ok(f"Saved {p}", file=str(p))
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
+@read_only()
 def viewers(story_pk: int = typer.Argument(...), as_json: bool = JsonOpt):
     """Who viewed one of your stories."""
     cl = get_client()
@@ -121,8 +138,7 @@ def like(
     cl = get_client()
     pks = story_pks_for(cl, target) if not pk else [target]
     if not pks:
-        err(f"No active stories for {target}")
-        raise typer.Exit(1)
+        raise CliError(f"No active stories for {target}", "not_found")
     n = sum(1 for p in pks if cl.story_like(str(p)))
     persist_session(cl)
     ok(f"Liked {n} story(ies)")
@@ -154,8 +170,7 @@ def share(
     cl = get_client()
     pks = [target] if pk else story_pks_for(cl, target, all_stories=all_stories)
     if not pks:
-        err(f"No active stories for {target}")
-        raise typer.Exit(1)
+        raise CliError(f"No active stories for {target}", "not_found")
     uids = [(u, resolve_user_id(cl, u)) for u in to]
     sent, failed = 0, 0
     for name, uid in uids:
@@ -164,12 +179,15 @@ def share(
                 cl.direct_story_share(str(p), user_ids=[uid])
                 sent += 1
             except Exception as e:
+                if is_account_stop(e):
+                    raise
                 failed += 1
                 err(f"@{name}: {str(e)[:120]}")
     persist_session(cl)
     if sent:
-        ok(f"Shared {len(pks)} story(ies) — {sent} sent, {failed} failed.")
-        console.print("[dim]If a share failed: the story may not be reshareable, or that account may not accept DMs from you.[/dim]")
+        ok(f"Shared {len(pks)} story(ies) — {sent} sent, {failed} failed.", sent=sent, failed=failed)
+        if failed:
+            info("If a share failed: the story may not be reshareable, or that account may not accept DMs from you.")
     else:
         err("All shares failed — story may not be reshareable, or recipients may not accept DMs from you.")
         raise typer.Exit(1)

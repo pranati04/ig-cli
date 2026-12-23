@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import typer
 
-from ..client import friendly_errors, get_client, persist_session
+from ..client import friendly_errors, get_client, persist_session, read_only
+from ..errors import CliError, is_account_stop
 from ..ops import timeline_medias
-from ..output import console, dump_json, media_table, ok, print_or_json, slim_media, want_json, warn
+from ..output import console, dump_json, info, media_table, ok, print_or_json, slim_media, want_json, warn
 from ..util import download_media, extract_medias, resolve_user_id, self_user_id
 
 app = typer.Typer(help="Browse feeds: timeline, user posts, reels, saved, liked.", no_args_is_help=True)
@@ -17,16 +19,14 @@ JsonOpt = typer.Option(False, "--json", help="Raw JSON output")
 
 
 def _bulk_download(cl, medias, out: Path) -> None:
-    import json
-
-    console.print(f"Downloading {len(medias)} item(s) to {out} …")
+    info(f"Downloading {len(medias)} item(s) to {out} …")
     failed = 0
     manifest = []
     for m in medias:
         try:
             saved = download_media(cl, m, out)
             for p in saved:
-                ok(f"Saved {p}")
+                ok(f"Saved {p}", file=str(p), pk=str(m.pk))
             manifest.append(
                 {
                     "pk": str(m.pk),
@@ -36,16 +36,21 @@ def _bulk_download(cl, medias, out: Path) -> None:
                 }
             )
         except Exception as e:
+            if is_account_stop(e):
+                raise
             warn(f"pk {m.pk} failed: {e}")
             failed += 1
     if manifest:
         (out / "_manifest.json").write_text(json.dumps(manifest, indent=2))
     if failed:
         warn(f"{failed} item(s) failed.")
+    if medias and not manifest:
+        raise CliError("No item could be downloaded.")
 
 
 @app.command()
 @friendly_errors
+@read_only()
 def timeline(count: int = typer.Option(20, "--count", "-n"), as_json: bool = JsonOpt):
     """Your home feed."""
     cl = get_client()
@@ -56,6 +61,7 @@ def timeline(count: int = typer.Option(20, "--count", "-n"), as_json: bool = Jso
 
 @app.command()
 @friendly_errors
+@read_only(deny=("download",))
 def user(
     username: str = typer.Argument("", help="Username (default: you)"),
     count: int = typer.Option(12, "--count", "-n"),
@@ -75,6 +81,7 @@ def user(
 
 @app.command()
 @friendly_errors
+@read_only(deny=("download",))
 def reels(
     username: str = typer.Argument("", help="Username (default: you)"),
     count: int = typer.Option(12, "--count", "-n"),
@@ -94,6 +101,7 @@ def reels(
 
 @app.command()
 @friendly_errors
+@read_only()
 def liked(count: int = typer.Option(21, "--count", "-n"), as_json: bool = JsonOpt):
     """Posts you've liked."""
     cl = get_client()
@@ -104,6 +112,7 @@ def liked(count: int = typer.Option(21, "--count", "-n"), as_json: bool = JsonOp
 
 @app.command()
 @friendly_errors
+@read_only()
 def saved(
     collection: str = typer.Option("All posts", "--collection", "-c"),
     count: int = typer.Option(21, "--count", "-n"),
@@ -118,6 +127,7 @@ def saved(
 
 @app.command()
 @friendly_errors
+@read_only()
 def explore(count: int = typer.Option(12, "--count", "-n"), as_json: bool = JsonOpt):
     """Your explore page (recommended posts)."""
     cl = get_client()
@@ -129,6 +139,7 @@ def explore(count: int = typer.Option(12, "--count", "-n"), as_json: bool = Json
 
 @app.command(name="reels-explore")
 @friendly_errors
+@read_only()
 def reels_explore(count: int = typer.Option(10, "--count", "-n"), as_json: bool = JsonOpt):
     """Recommended reels (the reels tab feed)."""
     cl = get_client()
@@ -139,6 +150,7 @@ def reels_explore(count: int = typer.Option(10, "--count", "-n"), as_json: bool 
 
 @app.command()
 @friendly_errors
+@read_only()
 def collections(as_json: bool = JsonOpt):
     """List your saved-post collections."""
     cl = get_client()

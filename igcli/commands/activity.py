@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import typer
 
-from ..client import friendly_errors, get_client, persist_session
+from ..client import friendly_errors, get_client, persist_session, read_only
 from ..output import console, dump_json, want_json
 
 app = typer.Typer(help="Notifications / activity feed.", no_args_is_help=True)
@@ -12,6 +12,7 @@ app = typer.Typer(help="Notifications / activity feed.", no_args_is_help=True)
 
 @app.command(name="list")
 @friendly_errors
+@read_only(deny=("mark_seen",))
 def list_activity(
     mark_seen: bool = typer.Option(False, "--mark-seen"),
     as_json: bool = typer.Option(False, "--json"),

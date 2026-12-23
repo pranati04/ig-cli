@@ -5,13 +5,18 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import typer
-from instagrapi.types import UserShort, Usertag
 
-from .client import IgClient, session_meta
-from .output import err, warn
+from .client import session_meta
+from .errors import CliError
+from .output import warn
+
+if TYPE_CHECKING:
+    from instagrapi.types import Usertag
+
+    from .igclient import IgClient
 
 
 def resolve_user_id(cl: IgClient, username: str) -> int:
@@ -30,8 +35,7 @@ def resolve_user_id(cl: IgClient, username: str) -> int:
 def self_user_id(cl: IgClient) -> int:
     uid = cl.user_id or session_meta().get("user_id")
     if not uid:
-        err("Could not determine your user id.")
-        raise typer.Exit(1)
+        raise CliError("Could not determine your user id. Run `ig auth login`.", "auth_required")
     return int(uid)
 
 
@@ -51,6 +55,8 @@ def resolve_media_id(cl: IgClient, ref: str) -> str:
 
 def parse_usertags(cl: IgClient, tags: list[str]) -> list[Usertag]:
     """`--tag user` or `--tag user:0.4,0.6` → Usertag list (x,y in 0..1)."""
+    from instagrapi.types import UserShort, Usertag
+
     usertags: list[Usertag] = []
     for spec in tags:
         name, x, y = spec, 0.5, 0.5
@@ -59,8 +65,7 @@ def parse_usertags(cl: IgClient, tags: list[str]) -> list[Usertag]:
             try:
                 x, y = (float(p) for p in pos.split(","))
             except ValueError:
-                err(f"Invalid tag position in {spec!r}. Use `--tag user:x,y` (0..1).")
-                raise typer.Exit(1)
+                raise CliError(f"Invalid tag position in {spec!r}. Use `--tag user:x,y` (0..1).", "usage")
         uid = resolve_user_id(cl, name)
         usertags.append(Usertag(user=UserShort(pk=uid, username=name.lstrip("@")), x=x, y=y))
     return usertags
@@ -72,7 +77,7 @@ def geocode_place(name: str):
 
     resp = requests.get(
         "https://nominatim.openstreetmap.org/search",
-        params={"q": name, "format": "json", "limit": 1},
+        params={"q": name, "format": "json", "limit": "1"},
         headers={"User-Agent": "igcli/0.1"},
         timeout=15,
     )
@@ -81,11 +86,6 @@ def geocode_place(name: str):
     if not results:
         return None
     return float(results[0]["lat"]), float(results[0]["lon"])
-
-
-def _geocode(name: str):
-    """Backward-compatible private alias for geocode_place."""
-    return geocode_place(name)
 
 
 def resolve_location(cl: IgClient, name: str):
@@ -106,10 +106,9 @@ def resolve_location(cl: IgClient, name: str):
         except Exception:
             found = []
         if not found:
-            geo = _geocode(name)
+            geo = geocode_place(name)
             if geo is None:
-                err(f"No location found for {name!r} (geocode failed).")
-                raise typer.Exit(1)
+                raise CliError(f"No location found for {name!r} (geocode failed).", "not_found")
             found = cl.location_search(*geo)
             if found:
                 # prefer candidates whose name fuzzy-matches the query
@@ -120,8 +119,7 @@ def resolve_location(cl: IgClient, name: str):
                 )
                 found = scored
     if not found:
-        err(f"No location found for {name!r}.")
-        raise typer.Exit(1)
+        raise CliError(f"No location found for {name!r}.", "not_found")
     if len(found) > 1:
         names = ", ".join(f"{loc.name} ({loc.city or '?'})" for loc in found[:5])
         warn(f"Multiple locations match; using {found[0].name}. Others: {names}")
@@ -146,8 +144,7 @@ def parse_datetime(value: str) -> datetime:
             return datetime.strptime(value, fmt)
         except ValueError:
             continue
-    err(f"Could not parse datetime {value!r}. Use 'YYYY-MM-DD HH:MM' or a unix timestamp.")
-    raise typer.Exit(1)
+    raise CliError(f"Could not parse datetime {value!r}. Use 'YYYY-MM-DD HH:MM' or a unix timestamp.", "usage")
 
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
@@ -159,14 +156,30 @@ def is_video(path: Path) -> bool:
 
 
 def download_media(cl: IgClient, m, out: Path) -> list[Path]:
-    """Download a Media object (photo, video, reel or album) into `out`."""
+    """Download a Media object (photo, video, reel or album) into `out`.
+
+    The object already holds the CDN URLs. Using them avoids one extra API call
+    per post, which matters for bulk downloads because API calls are what
+    Instagram rate-limits. A missing URL falls back to a lookup by pk.
+    """
     out.mkdir(parents=True, exist_ok=True)
+    owner = m.user.username
     if m.media_type == 8:
-        return list(cl.album_download(m.pk, folder=out))
-    if m.product_type == "clips":
-        return [Path(cl.clip_download(m.pk, folder=out))]
+        parts = getattr(m, "resources", None) or []
+        if not parts or not all(r.video_url if r.media_type == 2 else r.thumbnail_url for r in parts):
+            return list(cl.album_download(m.pk, folder=out))
+        return [
+            cl.video_download_by_url(str(r.video_url), f"{owner}_{r.pk}", out)
+            if r.media_type == 2
+            else cl.photo_download_by_url(str(r.thumbnail_url), f"{owner}_{r.pk}", out)
+            for r in parts
+        ]
     if m.media_type == 2:
-        return [cl.video_download(int(m.pk), folder=out)]
+        if m.video_url:
+            return [Path(cl.video_download_by_url(str(m.video_url), f"{owner}_{m.pk}", out))]
+        return [Path(cl.video_download(int(m.pk), folder=out))]
+    if m.thumbnail_url:
+        return [cl.photo_download_by_url(str(m.thumbnail_url), f"{owner}_{m.pk}", out)]
     return [cl.photo_download(m.pk, folder=out)]
 
 

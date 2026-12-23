@@ -64,7 +64,7 @@ def web_login(
     username: str,
     password: str,
     proxy: Optional[str] = None,
-    get_code: Optional[Callable[[], str]] = None,
+    get_code: Optional[Callable[[dict], str]] = None,
 ) -> str:
     """Log in via the web endpoint and return a sessionid.
 
