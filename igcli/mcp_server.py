@@ -39,18 +39,29 @@ from .ops import search_users as search_users_op
 from .output import slim_comment, slim_media, slim_message, slim_story, slim_thread, slim_user
 from .util import download_media, resolve_media_id, resolve_media_pk, resolve_user_id
 
-server = MCPServer("igcli", instructions=(
-    "Instagram via igcli. Refs: posts accept URL/shortcode/pk; users accept "
-    "username or 'me'. Every tool returns compact JSON. Use `ig` tool for "
-    "commands not wrapped here. Watch Instagram rate limits on bulk writes."
-))
-
-
 _TRUE = {"1", "true", "yes"}
 
 
 def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").lower() in _TRUE
+
+
+def _writes_allowed() -> bool:
+    """Off unless the owner opts in: text an agent reads on Instagram can try to make it act."""
+    return _env_flag("IGCLI_MCP_ALLOW_WRITES") and not _env_flag("IGCLI_READ_ONLY")
+
+
+_WRITES_OFF = (
+    " Tools that send, like, follow, comment or download are off. The owner can turn "
+    "them on with IGCLI_MCP_ALLOW_WRITES=1 in this server's environment."
+)
+
+server = MCPServer("igcli", instructions=(
+    "Instagram via igcli. Refs: posts accept URL/shortcode/pk; users accept "
+    "username or 'me'. Every tool returns compact JSON. Use `ig` tool for "
+    "commands not wrapped here. Watch Instagram rate limits on bulk writes."
+    + ("" if _writes_allowed() else _WRITES_OFF)
+))
 
 
 def reads(fn):
@@ -60,8 +71,8 @@ def reads(fn):
 
 def writes(fn):
     """Register a tool that acts as the user, so clients can ask before running it.
-    With IGCLI_MCP_READ_ONLY=1 these tools do not exist at all."""
-    if _env_flag("IGCLI_MCP_READ_ONLY") or _env_flag("IGCLI_READ_ONLY"):
+    Without IGCLI_MCP_ALLOW_WRITES=1 these tools are not offered at all."""
+    if not _writes_allowed():
         return fn
     return server.tool(
         annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
@@ -425,9 +436,7 @@ def ig(command: str) -> dict:
         return {"ok": False, "error": "empty command"}
     # The child enforces read-only mode itself, on the parsed command. Judging
     # the raw words here could be tricked, e.g. by a caption that says --help.
-    locked = _env_flag("IGCLI_MCP_READ_ONLY") or _env_flag("IGCLI_READ_ONLY")
-    allow_writes = _env_flag("IGCLI_MCP_ALLOW_WRITES") and not locked
-    env = {**os.environ, "IGCLI_READ_ONLY": "0" if allow_writes else "1"}
+    env = {**os.environ, "IGCLI_READ_ONLY": "0" if _writes_allowed() else "1"}
     env.pop("IGCLI_CONSOLE_STDERR", None)  # the child's stdout is a pipe, not the protocol channel
     args = [sys.executable, "-m", "igcli", "--json", *parts]
     try:

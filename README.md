@@ -186,19 +186,22 @@ activity list [-n N]
 
 ## MCP server
 
-`ig-mcp` runs the CLI as an MCP server (stdio) — 24 typed tools
-(feed/media/story/user/dm/search) plus a generic `ig` tool (read-only by
-default to guard against prompt injection; set `IGCLI_MCP_ALLOW_WRITES=1`
-to enable write commands). Shares the CLI's session; configure a client with:
+`ig-mcp` runs the CLI as an MCP server (stdio): typed tools for
+feed/media/story/user/dm/search plus a generic `ig` tool for everything else.
+It only reads by default, because text an agent reads on Instagram can try to
+make it act (prompt injection). Set `IGCLI_MCP_ALLOW_WRITES=1` to add the 10 tools
+that send, like, comment, follow, share or download, and to let `ig` run write
+commands. Shares the CLI's session; configure a client with:
 
 ```json
 {"mcpServers": {"igcli": {"command": "ig-mcp"}}}
 ```
 
-| Variable for `ig-mcp` | Effect |
-|---|---|
-| `IGCLI_MCP_ALLOW_WRITES=1` | the generic `ig` tool may run commands that change something |
-| `IGCLI_MCP_READ_ONLY=1` | removes the typed write tools (send DM, like, comment …) and wins over the line above |
+To allow writes:
+
+```json
+{"mcpServers": {"igcli": {"command": "ig-mcp", "env": {"IGCLI_MCP_ALLOW_WRITES": "1"}}}}
+```
 
 (use the absolute path to the venv's `ig-mcp` if it's not on the client's
 PATH — e.g. `"command": "/home/you/ig-cli/.venv/bin/ig-mcp"`)

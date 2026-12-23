@@ -21,7 +21,7 @@ def _isolated(monkeypatch, tmp_path_factory):
 
     monkeypatch.setattr("igcli.client.CONFIG_DIR", tmp_path_factory.mktemp("config"))
     monkeypatch.setattr("time.sleep", lambda _seconds: None)
-    for name in ("IGCLI_PROFILE", "IGCLI_PROXY", "IGCLI_READ_ONLY", "IGCLI_MCP_ALLOW_WRITES", "IGCLI_MCP_READ_ONLY"):
+    for name in ("IGCLI_PROFILE", "IGCLI_PROXY", "IGCLI_READ_ONLY", "IGCLI_MCP_ALLOW_WRITES"):
         monkeypatch.delenv(name, raising=False)
     reset()
     yield

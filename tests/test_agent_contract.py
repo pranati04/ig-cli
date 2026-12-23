@@ -3,7 +3,6 @@ codes, read-only mode, safe terminal output, and a fast start."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import subprocess
@@ -137,11 +136,43 @@ def test_mcp_ig_tool_reads_in_a_real_child(tmp_path, monkeypatch):
     monkeypatch.setenv("IGCLI_HOME", str(tmp_path))
     assert mcp_server.ig("post queue") == {"ok": True, "results": []}
 
+def _served_tools(**env):
+    code = (
+        "import asyncio, json, igcli.mcp_server as m;"
+        "print(json.dumps([[t.name for t in asyncio.run(m.server.list_tools())], m.server.instructions]))"
+    )
+    child = subprocess.run([sys.executable, "-c", code], env={**os.environ, **env}, capture_output=True, text=True)
+    return json.loads(child.stdout)
+
+
+WRITE_TOOLS = {
+    "dm_send", "media_like", "media_unlike", "media_comment", "media_share", "media_download",
+    "story_like", "story_share", "user_follow", "user_unfollow",
+}
+
+
+@pytest.mark.parametrize("env", [{}, {"IGCLI_MCP_ALLOW_WRITES": "1", "IGCLI_READ_ONLY": "1"}])
+def test_mcp_write_tools_are_off_unless_allowed(env):
+    tools, instructions = _served_tools(**env)
+    assert not WRITE_TOOLS & set(tools)
+    assert {"feed_user", "dm_read", "ig"} <= set(tools)
+    assert "IGCLI_MCP_ALLOW_WRITES=1" in instructions
+
+
+def test_mcp_write_tools_can_be_allowed():
+    tools, instructions = _served_tools(IGCLI_MCP_ALLOW_WRITES="1")
+    assert set(tools) >= WRITE_TOOLS
+    assert "IGCLI_MCP_ALLOW_WRITES" not in instructions
+
 
 def test_mcp_tools_say_whether_they_write():
-    tools = {t.name: t.annotations for t in asyncio.run(mcp_server.server.list_tools())}
-    assert tools["feed_user"].read_only_hint is True
-    assert tools["dm_send"].destructive_hint is True
+    fresh = MagicMock()
+    with patch.object(mcp_server, "server", fresh), patch.object(mcp_server, "_writes_allowed", return_value=True):
+        mcp_server.reads(len)
+        mcp_server.writes(len)
+    read, write = (c.kwargs["annotations"] for c in fresh.tool.call_args_list)
+    assert read.read_only_hint is True
+    assert write.destructive_hint is True
 
 
 def test_mcp_batch_stops_when_the_account_is_limited():
