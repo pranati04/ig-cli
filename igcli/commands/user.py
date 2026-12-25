@@ -5,13 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import typer
-from instagrapi.exceptions import ClientNotFoundError, FeedbackRequired, LoginRequired, RateLimitError
 
-from ..client import friendly_errors, get_client, persist_session
+from ..bulk import DelayOpt, for_each
+from ..client import friendly_errors, get_client, persist_session, read_only
+from ..errors import CliError, describe, is_account_stop
 from ..output import (
     console,
     dump_json,
-    err,
     esc,
     media_table,
     ok,
@@ -36,6 +36,7 @@ def _uid_or_me(cl, username: str) -> int:
 
 @app.command()
 @friendly_errors
+@read_only()
 def info(username: str = typer.Argument("", help="Username (default: you)"), as_json: bool = JsonOpt):
     """Show a user's profile."""
     cl = get_client()
@@ -57,6 +58,7 @@ def info(username: str = typer.Argument("", help="Username (default: you)"), as_
 
 @app.command()
 @friendly_errors
+@read_only()
 def followers(
     username: str = typer.Argument(""),
     count: int = typer.Option(50, "--count", "-n"),
@@ -71,6 +73,7 @@ def followers(
 
 @app.command()
 @friendly_errors
+@read_only()
 def following(
     username: str = typer.Argument(""),
     count: int = typer.Option(50, "--count", "-n"),
@@ -85,27 +88,23 @@ def following(
 
 @app.command()
 @friendly_errors
-def follow(usernames: list[str] = typer.Argument(...)):
+def follow(usernames: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Follow one or more users."""
     cl = get_client()
-    for name in usernames:
-        cl.user_follow(resolve_user_id(cl, name))
-        ok(f"Followed {name}")
+    for_each(usernames, lambda name: cl.user_follow(resolve_user_id(cl, name)), "Followed", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
-def unfollow(usernames: list[str] = typer.Argument(...)):
+def unfollow(usernames: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Unfollow one or more users."""
     cl = get_client()
-    for name in usernames:
-        cl.user_unfollow(resolve_user_id(cl, name))
-        ok(f"Unfollowed {name}")
+    for_each(usernames, lambda name: cl.user_unfollow(resolve_user_id(cl, name)), "Unfollowed", delay)
     persist_session(cl)
 
 
-def _restrict(cl, uid: str, undo: bool = False):
+def _restrict(cl, uid: int, undo: bool = False):
     verb = "unrestrict" if undo else "restrict"
     return cl.private_request(
         f"friendships/{verb}/{uid}/",
@@ -115,77 +114,66 @@ def _restrict(cl, uid: str, undo: bool = False):
 
 @app.command()
 @friendly_errors
-def block(usernames: list[str] = typer.Argument(...)):
+def block(usernames: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Block one or more users (falls back to restrict — soft block — if the
     hard-block endpoint 404s, which is currently broken upstream)."""
     cl = get_client()
-    for name in usernames:
+
+    def block_or_restrict(name: str) -> str:
         uid = resolve_user_id(cl, name)
         try:
             cl.user_block(uid)
-            ok(f"Blocked {name}")
-        except (FeedbackRequired, RateLimitError, LoginRequired):
-            raise
-        except ClientNotFoundError:
+        except Exception as e:
+            if is_account_stop(e) or not (describe(e).code == "not_found" or "404" in str(e)):
+                raise
             _restrict(cl, uid)
             warn(f"Hard-block endpoint is broken upstream — restricted @{name} instead "
                  "(hides their comments, moves DMs to requests). `ig user unblock` clears it.")
-            ok(f"Restricted {name}")
-        except Exception as e:
-            if "404" in str(e):
-                _restrict(cl, uid)
-                warn(f"Hard-block endpoint is broken upstream — restricted @{name} instead "
-                     "(hides their comments, moves DMs to requests). `ig user unblock` clears it.")
-                ok(f"Restricted {name}")
-            else:
-                raise
+            return "Restricted"
+        return "Blocked"
+
+    for_each(usernames, block_or_restrict, "Blocked", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
-def unblock(usernames: list[str] = typer.Argument(...)):
+def unblock(usernames: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Unblock/unrestrict one or more users."""
     cl = get_client()
-    for name in usernames:
+
+    def lift_both(name: str) -> None:
         uid = resolve_user_id(cl, name)
-        done = False
-        try:
-            cl.user_unblock(uid)
-            done = True
-        except Exception:
-            pass
-        try:
-            _restrict(cl, uid, undo=True)
-            done = True
-        except Exception:
-            pass
-        if done:
-            ok(f"Unblocked {name}")
-        else:
-            err(f"Could not unblock {name}")
+        errors = []
+        for lift in (lambda: cl.user_unblock(uid), lambda: _restrict(cl, uid, undo=True)):
+            try:
+                lift()
+            except Exception as e:
+                if is_account_stop(e):
+                    raise
+                errors.append(e)
+        if len(errors) == 2:
+            raise CliError(f"could not unblock: {errors[0]}", "instagram_error")
+
+    for_each(usernames, lift_both, "Unblocked", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
-def restrict(usernames: list[str] = typer.Argument(...)):
+def restrict(usernames: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Restrict users (soft block — hidden comments, DMs to requests)."""
     cl = get_client()
-    for name in usernames:
-        _restrict(cl, resolve_user_id(cl, name))
-        ok(f"Restricted {name}")
+    for_each(usernames, lambda name: _restrict(cl, resolve_user_id(cl, name)), "Restricted", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
-def unrestrict(usernames: list[str] = typer.Argument(...)):
+def unrestrict(usernames: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Remove restrict on users."""
     cl = get_client()
-    for name in usernames:
-        _restrict(cl, resolve_user_id(cl, name), undo=True)
-        ok(f"Unrestricted {name}")
+    for_each(usernames, lambda name: _restrict(cl, resolve_user_id(cl, name), undo=True), "Unrestricted", delay)
     persist_session(cl)
 
 
@@ -201,6 +189,7 @@ def remove_follower(username: str = typer.Argument(...)):
 
 @app.command()
 @friendly_errors
+@read_only()
 def requests(as_json: bool = JsonOpt):
     """List pending follow requests (private accounts)."""
     cl = get_client()
@@ -211,28 +200,25 @@ def requests(as_json: bool = JsonOpt):
 
 @app.command()
 @friendly_errors
-def approve(usernames: list[str] = typer.Argument(...)):
+def approve(usernames: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Approve follow requests."""
     cl = get_client()
-    for name in usernames:
-        cl.user_follow_request_approve(resolve_user_id(cl, name))
-        ok(f"Approved {name}")
+    for_each(usernames, lambda name: cl.user_follow_request_approve(resolve_user_id(cl, name)), "Approved", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
-def decline(usernames: list[str] = typer.Argument(...)):
+def decline(usernames: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Decline follow requests."""
     cl = get_client()
-    for name in usernames:
-        cl.user_follow_request_decline(resolve_user_id(cl, name))
-        ok(f"Declined {name}")
+    for_each(usernames, lambda name: cl.user_follow_request_decline(resolve_user_id(cl, name)), "Declined", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
+@read_only()
 def highlights(
     username: str = typer.Argument(...),
     as_json: bool = JsonOpt,
@@ -250,6 +236,7 @@ def highlights(
 
 @app.command()
 @friendly_errors
+@read_only()
 def friendship(username: str = typer.Argument(...), as_json: bool = JsonOpt):
     """Your relationship with a user (following, blocked, etc.)."""
     cl = get_client()
@@ -267,16 +254,19 @@ def mute(
     usernames: list[str] = typer.Argument(...),
     posts: bool = typer.Option(True, "--posts/--no-posts", help="Mute their posts"),
     stories: bool = typer.Option(True, "--stories/--no-stories", help="Mute their stories"),
+    delay: float = DelayOpt,
 ):
     """Mute users you follow (they can't tell)."""
     cl = get_client()
-    for name in usernames:
+
+    def apply(name: str) -> None:
         uid = resolve_user_id(cl, name)
         if posts:
             cl.mute_posts_from_follow(uid)
         if stories:
             cl.mute_stories_from_follow(uid)
-        ok(f"Muted {name} ({'posts' if posts else ''}{'+' if posts and stories else ''}{'stories' if stories else ''})")
+
+    for_each(usernames, apply, "Muted", delay)
     persist_session(cl)
 
 
@@ -286,21 +276,25 @@ def unmute(
     usernames: list[str] = typer.Argument(...),
     posts: bool = typer.Option(True, "--posts/--no-posts"),
     stories: bool = typer.Option(True, "--stories/--no-stories"),
+    delay: float = DelayOpt,
 ):
     """Unmute users."""
     cl = get_client()
-    for name in usernames:
+
+    def apply(name: str) -> None:
         uid = resolve_user_id(cl, name)
         if posts:
             cl.unmute_posts_from_follow(uid)
         if stories:
             cl.unmute_stories_from_follow(uid)
-        ok(f"Unmuted {name}")
+
+    for_each(usernames, apply, "Unmuted", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
+@read_only()
 def pinned(username: str = typer.Argument("me"), as_json: bool = JsonOpt):
     """Show a user's pinned posts (up to 3 on their grid)."""
     cl = get_client()
@@ -311,6 +305,7 @@ def pinned(username: str = typer.Argument("me"), as_json: bool = JsonOpt):
 
 @app.command()
 @friendly_errors
+@read_only(deny=("snapshot_file", "rescan"))
 def unfollowers(
     username: str = typer.Argument("me", help="Account to diff (default: you)"),
     rescan: bool = typer.Option(False, "--rescan", help="Rebuild the baseline snapshot"),
@@ -323,34 +318,46 @@ def unfollowers(
 
     First run just saves the baseline; later runs diff against it.
     """
-    want_json(as_json)
     cl = get_client()
     uid = resolve_user_id(cl, username)
-    followers = cl.user_followers(uid)
-    pks = {str(p) for p in followers}
-    sf = snapshot_file or state_path(f"followers_{username.replace('@','')}")
+    names = {str(pk): getattr(u, "username", "") or "" for pk, u in cl.user_followers(uid).items()}
+    persist_session(cl)
+    # the last path part, so that a profile URL also gives a valid file name
+    key = username.replace("@", "").rstrip("/").rsplit("/", 1)[-1]
+    sf = snapshot_file or state_path(f"followers_{key}")
     old = {} if rescan else load_json(sf)
     old_pks = set(old.get("pks", []))
-    save_json(sf, {"user": username, "count": len(pks), "pks": sorted(pks)})
-    persist_session(cl)
+    if len(names) * 2 < len(old_pks):
+        raise CliError(
+            f"Instagram returned only {len(names)} of about {len(old_pks)} followers, so this list is probably "
+            "incomplete. The snapshot was not changed. Retry later, or pass --rescan if the drop is real.",
+            "incomplete_data",
+        )
+    save_json(sf, {"user": username, "count": len(names), "pks": sorted(names), "names": names})
     if not old_pks:
-        ok(f"Baseline saved — {len(pks)} followers. Run again later to see who unfollowed.")
+        ok(
+            f"Baseline saved — {len(names)} followers. Run again later to see who unfollowed.",
+            followers=len(names), baseline=True,
+        )
         return
-    lost = sorted(old_pks - pks)
-    gained = sorted(pks - old_pks)
+    lost, gained = sorted(old_pks - names.keys()), sorted(names.keys() - old_pks)
+    known = {**old.get("names", {}), **names}
+    if not old.get("names"):
+        # snapshots from igcli 0.1 hold only pks: look up a few usernames once
+        for pk in lost[:20]:
+            try:
+                known[pk] = cl.user_info(pk).username
+            except Exception as e:
+                if is_account_stop(e):
+                    break
     if want_json(as_json):
-        dump_json({"followers": len(pks), "lost": lost, "gained": gained})
+        dump_json({
+            "followers": len(names), "lost": lost, "gained": gained,
+            "usernames": {pk: known.get(pk, "") for pk in [*lost, *gained]},
+        })
         return
-    ok(f"{len(pks)} followers — {len(lost)} lost, {len(gained)} gained since last snapshot")
-    for pk in lost[:50]:
-        try:
-            u = cl.user_info(pk)
-            console.print(f"  [red]- @{esc(u.username)}[/red]")
-        except Exception:
-            console.print(f"  [red]- pk {esc(pk)}[/red]")
-    for pk in gained[:50]:
-        try:
-            u = cl.user_info(pk)
-            console.print(f"  [green]+ @{esc(u.username)}[/green]")
-        except Exception:
-            console.print(f"  [green]+ pk {esc(pk)}[/green]")
+    ok(f"{len(names)} followers — {len(lost)} lost, {len(gained)} gained since last snapshot")
+    for sign, color, pks in (("-", "red", lost), ("+", "green", gained)):
+        for pk in pks:
+            label = f"@{known[pk]}" if known.get(pk) else f"pk {pk}"
+            console.print(f"  [{color}]{sign} {esc(label)}[/{color}]")

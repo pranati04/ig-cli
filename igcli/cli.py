@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-import typer
+import os
+import sys
+from typing import Optional
 
-from . import __version__
+import typer
+from typer.main import get_command
+
+from . import __version__, client, output
+from .client import friendly_errors, read_only
 from .commands import account, activity, auth, dm, feed, media, post, search, story, user
-from .output import set_json_mode
+from .commands.doctor import doctor
+from .errors import CliError
 
 app = typer.Typer(
     help="Instagram from the command line. Run `ig COMMAND --help` for details.",
@@ -24,22 +31,30 @@ app.add_typer(user.app, name="user")
 app.add_typer(media.app, name="media")
 app.add_typer(search.app, name="search")
 app.add_typer(activity.app, name="activity")
+app.command()(doctor)
 
 AGENT_GUIDE = """\
 ig — Instagram CLI (agent reference)
 
 GLOBAL
   ig --json <cmd>        compact JSON output (env: IGCLI_JSON=1)
-  ig --json --full <cmd> raw instagrapi models (env: IGCLI_FULL=1)
+  ig --full <cmd>        raw instagrapi models as JSON (env: IGCLI_FULL=1)
+  ig --fields a,b.c <cmd> keep only these JSON fields (saves tokens)
+  ig --read-only <cmd>   refuse anything that changes something (env: IGCLI_READ_ONLY=1)
   ig --profile NAME      separate session per account (env: IGCLI_PROFILE)
-  errors                 {"ok": false, "error": "..."} on stderr, exit 1
+  errors                 {"ok": false, "error": "...", "code": "...", "retryable": bool}
+                         on stderr, exit 1 (exit 2 = wrong usage). Codes: usage
+                         auth_required challenge_required rate_limited action_blocked
+                         not_found network busy incomplete_data daily_limit read_only
+  ig schema [GROUP]      every command + option as JSON
+  ig doctor [--online]   check session, state files, queue
 
 REFS
   media ref  = post URL | shortcode | numeric pk
   user ref   = @name | name | user id | profile URL | me
 
 AUTH       ig auth login [--web|--sessionid X|--totp-seed B|--2fa-method M]
-                | logout | status        # prompt accepts app/SMS/backup codes,
+                | logout | status | list  # prompt accepts app/SMS/backup codes,
                                          # or Enter after in-app approval
 ACCOUNT    ig account info | edit | picture | set-private|set-public | security
 POST       ig post photo|video|reel PATH -c CAP [--tag u:x,y]
@@ -51,7 +66,7 @@ POST       ig post photo|video|reel PATH -c CAP [--tag u:x,y]
            ig post note "text" [--close-friends] [--music "song"] | note-delete
            ig post batch manifest.json [--delay N] [--dry-run]
 QUEUE      ig post queue-add -t TYPE -p FILE --at "YYYY-MM-DD HH:MM" [opts]
-           ig post queue | queue-rm IDX...|--all | queue-run [--all]
+           ig post queue | queue-rm IDX...|--all | queue-retry IDX... | queue-run [--all]
                 # local scheduling (native --at is pro-accounts only); cron-friendly
 FEED       ig feed timeline|user [NAME]|reels [NAME]|liked|saved|collections|
                 explore|reels-explore [-n N] [--download -o DIR]
@@ -82,7 +97,9 @@ NOTES
   - Broken upstream: hard block (→restrict), keyword media search (→explore),
     native --at (→local queue). Legacy topsearch 404s are rerouted to
     fbsearch/mobile + web GraphQL. Re-login fixes login_required/challenge errors.
-  - Pacing: keep blast --limit ≤50/day, --delay ≥60s. FeedbackRequired = stop.
+  - Pacing: blast/watch stop at 50 DMs per 24h per profile (--daily-limit N).
+    Bulk like/follow/... wait ~2s between targets (--delay). action_blocked,
+    rate_limited and auth errors stop a bulk run at once; `pending` lists the rest.
 """
 
 
@@ -92,14 +109,59 @@ def agent_guide():
     typer.echo(AGENT_GUIDE)
 
 
+@app.command()
+@friendly_errors
+@read_only()
+def schema(group: Optional[str] = typer.Argument(None, help="Only this group, e.g. dm")):
+    """Print every command with its options as JSON (for agents and tools)."""
+    root = get_command(app)
+    commands = []
+    for name, node in root.commands.items():  # type: ignore[attr-defined]
+        if group in (None, name):
+            children = getattr(node, "commands", None)
+            pairs = [(f"{name} {n}", c) for n, c in children.items()] if children else [(name, node)]
+            commands += [_describe_command(path, c) for path, c in pairs]
+    if not commands:
+        raise CliError(f"No command group {group!r}.", "not_found")
+    output.dump_json(commands)
+
+
+def _describe_command(path: str, command) -> dict:
+    callback = getattr(command.callback, "__wrapped__", command.callback)
+    return {
+        "command": path,
+        "help": (command.help or "").strip().split("\n\n")[0].replace("\n", " "),
+        "read_only": path == "agent-guide" or hasattr(callback, "igcli_read_only"),
+        "params": [
+            {
+                "name": max(p.opts, key=len),
+                "short": next((o for o in p.opts if len(o) == 2 and o[0] == "-"), None),
+                "required": p.required,
+                "repeatable": bool(p.multiple or p.nargs == -1),
+                "default": p.default if isinstance(p.default, (str, int, float, bool)) else None,
+                "help": getattr(p, "help", None) or "",
+            }
+            for p in command.params
+            if p.name != "help"
+        ],
+    }
+
+
 @app.callback(invoke_without_command=True)
 def main(
-    version: bool = typer.Option(False, "--version", "-V", is_eager=True),
+    ctx: typer.Context,
+    version: bool = typer.Option(False, "--version", "-V", is_eager=True, help="Print the version"),
     json_mode: bool = typer.Option(
         False, "--json", envvar="IGCLI_JSON", help="Compact JSON output (agent mode)"
     ),
     full_mode: bool = typer.Option(
-        False, "--full", envvar="IGCLI_FULL", help="Full instagrapi model dumps"
+        False, "--full", envvar="IGCLI_FULL", help="Full instagrapi model dumps as JSON"
+    ),
+    fields: str = typer.Option(
+        "", "--fields", help="Keep only these JSON fields, e.g. url,likes,user.username (implies --json)"
+    ),
+    read_only_mode: bool = typer.Option(
+        False, "--read-only", envvar="IGCLI_READ_ONLY", help="Refuse every command that changes something"
     ),
     profile: str = typer.Option(
         "", "--profile", "-P", envvar="IGCLI_PROFILE",
@@ -109,13 +171,40 @@ def main(
     if version:
         typer.echo(__version__)
         raise typer.Exit()
+    if ctx.invoked_subcommand is None:
+        typer.echo(ctx.get_help())
+        raise typer.Exit()
+    output.FIELDS = [f.strip() for f in fields.split(",") if f.strip()]
+    client.READ_ONLY = read_only_mode
+    if json_mode or full_mode or output.FIELDS:
+        output.set_json_mode(True, full_mode)
     if profile:
-        import os
-
         os.environ["IGCLI_PROFILE"] = profile
-    if json_mode or full_mode:
-        set_json_mode(json_mode, full_mode)
+    try:
+        client.profile_suffix()
+    except CliError as e:
+        output.err(str(e), e.code)
+        raise typer.Exit(2) from e
+
+
+def run() -> None:
+    """Console entry point. In JSON mode, usage errors are JSON as well."""
+    if not output.JSON_MODE and not {"--json", "--full", "--fields"} & set(sys.argv[1:]):
+        app()
+        return
+    output.want_json(True)
+    try:
+        result = app(standalone_mode=False)
+    except typer.Abort:
+        output.err("Aborted — this command needs a confirmation. Pass --yes to skip it.", "aborted")
+        sys.exit(1)
+    except Exception as e:
+        if not hasattr(e, "format_message"):
+            raise
+        output.err(e.format_message(), "usage")
+        sys.exit(getattr(e, "exit_code", 2))
+    sys.exit(result if isinstance(result, int) else 0)
 
 
 if __name__ == "__main__":
-    app()
+    run()

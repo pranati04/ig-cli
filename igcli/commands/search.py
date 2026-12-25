@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import typer
 
-from ..client import friendly_errors, get_client, persist_session
+from ..client import friendly_errors, get_client, persist_session, read_only
+from ..errors import CliError, is_account_stop
 from ..ops import search_places as search_places_op
 from ..ops import search_users as search_users_op
 from ..ops import top_search as top_search_op
 from ..output import (
     console,
     dump_json,
-    err,
     media_table,
     print_or_json,
     slim_media,
@@ -29,21 +29,23 @@ JsonOpt = typer.Option(False, "--json", help="Raw JSON output")
 
 @app.command()
 @friendly_errors
+@read_only()
 def users(query: str = typer.Argument(...), as_json: bool = JsonOpt):
     """Search users (falls back to the web endpoint if the app search fails)."""
     cl = get_client()
     try:
         result = search_users_op(cl, query)
     except Exception as e:
-        err(f"Both app and web search failed: {e}")
-        persist_session(cl)
-        raise typer.Exit(1)
+        if is_account_stop(e):
+            raise
+        raise CliError(f"Both app and web search failed: {e}", "instagram_error") from e
     persist_session(cl)
     print_or_json(as_json, result, user_table, slim=slim_user)
 
 
 @app.command()
 @friendly_errors
+@read_only()
 def hashtags(query: str = typer.Argument(...), as_json: bool = JsonOpt):
     """Search hashtags."""
     cl = get_client()
@@ -58,6 +60,7 @@ def hashtags(query: str = typer.Argument(...), as_json: bool = JsonOpt):
 
 @app.command()
 @friendly_errors
+@read_only()
 def top(query: str = typer.Argument(...), as_json: bool = JsonOpt):
     """Blended top search results (mobile SERP; legacy web endpoint was removed)."""
     cl = get_client()
@@ -71,6 +74,7 @@ def top(query: str = typer.Argument(...), as_json: bool = JsonOpt):
 
 @app.command()
 @friendly_errors
+@read_only()
 def places(
     query: str = typer.Argument(..., help="Place name"),
     as_json: bool = JsonOpt,
@@ -88,6 +92,7 @@ def places(
 
 @app.command()
 @friendly_errors
+@read_only()
 def hashtag(
     name: str = typer.Argument(..., help="Hashtag without #"),
     recent: bool = typer.Option(False, "--recent", help="Recent instead of top posts"),
@@ -104,6 +109,7 @@ def hashtag(
 
 @app.command()
 @friendly_errors
+@read_only()
 def reels(
     query: str = typer.Argument(...),
     count: int = typer.Option(12, "--count", "-n"),
@@ -123,6 +129,7 @@ def reels(
 
 @app.command()
 @friendly_errors
+@read_only()
 def tag(
     name: str = typer.Argument(..., help="Hashtag without #"),
     as_json: bool = JsonOpt,

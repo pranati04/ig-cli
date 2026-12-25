@@ -7,14 +7,16 @@ from typing import Optional
 
 import typer
 
-from ..client import friendly_errors, get_client, persist_session
-from ..output import console, dump_json, err, esc, ok, want_json
+from ..client import friendly_errors, get_client, persist_session, read_only
+from ..errors import CliError
+from ..output import console, dump_json, esc, ok, want_json
 
 app = typer.Typer(help="Your account: profile, privacy, security.", no_args_is_help=True)
 
 
 @app.command()
 @friendly_errors
+@read_only()
 def info(as_json: bool = typer.Option(False, "--json")):
     """Show your account details."""
     cl = get_client()
@@ -54,8 +56,7 @@ def edit(
         if v is not None
     }
     if not data:
-        err("Nothing to update — pass at least one option.")
-        raise typer.Exit(1)
+        raise CliError("Nothing to update — pass at least one option.", "usage")
     cl = get_client()
     acc = cl.account_edit(**data)
     persist_session(cl)
@@ -94,6 +95,7 @@ def set_public():
 
 @app.command()
 @friendly_errors
+@read_only()
 def security(as_json: bool = typer.Option(False, "--json")):
     """Show login activity / active sessions."""
     cl = get_client()

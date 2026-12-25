@@ -34,7 +34,7 @@ classifiers = [
 #   pip install "igcli[music]" && pip install --no-deps "moviepy==2.2.1"
 # (moviepy works fine with pillow 13 in practice; its pin is conservative)
 music = ["instagrapi[video]"]
-dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6", "mypy>=1.11"]
 
 [project.urls]
 Homepage = "https://github.com/pranati04/ig-cli"
@@ -42,7 +42,7 @@ Repository = "https://github.com/pranati04/ig-cli"
 Issues = "https://github.com/pranati04/ig-cli/issues"
 
 [project.scripts]
-ig = "igcli.cli:app"
+ig = "igcli.cli:run"
 ig-mcp = "igcli.mcp_server:main"
 
 [build-system]
@@ -62,6 +62,13 @@ ignore = [
     "E501",   # long strings/commands — not worth wrapping
     "UP045",  # Optional[X] is fine; typer is happier with it
 ]
+
+[tool.mypy]
+files = ["igcli"]
+
+[[tool.mypy.overrides]]
+module = ["instagrapi.*"]  # ships no type information
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

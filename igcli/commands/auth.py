@@ -4,23 +4,24 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sys
 from typing import Optional
 
 import typer
-from instagrapi.exceptions import ChallengeRequired, TwoFactorRequired
 
+from .. import client, state
 from ..client import (
     META_FILE,
     SESSION_FILE,
-    IgClient,
     friendly_errors,
     get_client,
     persist_session,
+    read_only,
     save_session,
     session_meta,
 )
-from ..output import console, dump_json, err, ok, want_json, warn
-from ..weblogin import WebLoginError, WebTwoFactorRequired, web_login
+from ..errors import CliError
+from ..output import console, dump_json, err_console, esc, ok, want_json, warn
 
 app = typer.Typer(help="Authentication: login, logout, status.", no_args_is_help=True)
 
@@ -94,10 +95,10 @@ def _two_factor_hint(info: dict) -> str:
 
 def _prompt_2fa(cl, hint: str, totp_seed: Optional[str]) -> str:
     if hint:
-        console.print(hint)
+        err_console.print(hint)
     if totp_seed:
         code = cl.totp_generate_code(totp_seed)
-        console.print("Using generated TOTP code from --totp-seed.")
+        err_console.print("Using generated TOTP code from --totp-seed.")
         return code
     return typer.prompt(
         "Two-factor code (authenticator app, SMS, or 8-digit backup code)"
@@ -106,15 +107,15 @@ def _prompt_2fa(cl, hint: str, totp_seed: Optional[str]) -> str:
 
 def _print_2fa_diagnostics(cl, exc, info: dict) -> None:
     """Show what Instagram says about this 2FA requirement."""
-    console.print("[dim]— 2FA diagnostics —[/dim]")
+    err_console.print("[dim]— 2FA diagnostics —[/dim]")
     if info:
         for k, v in sorted(info.items()):
-            console.print(f"  [dim]{k}: {v}[/dim]")
+            err_console.print(f"  [dim]{k}: {v}[/dim]")
     else:
         last = getattr(cl, "last_json", None)
         if last:
-            console.print(f"  [dim]last_json: {json.dumps(last, default=str)[:800]}[/dim]")
-    console.print(
+            err_console.print(f"  [dim]last_json: {json.dumps(last, default=str)[:800]}[/dim]")
+    err_console.print(
         "[dim]If this shows no SMS/email method, Instagram may be waiting on "
         "in-app approval — open the Instagram app and look for a "
         "'Was this you?' prompt.[/dim]"
@@ -162,7 +163,7 @@ def _manual_bloks_2fa(cl, exc, totp_seed: Optional[str], method_pref: Optional[s
     info.update(_deep_find(getattr(cl, "last_json", None) or {}, _2FA_KEYS))
     hint = _two_factor_hint(info)
     if hint:
-        console.print(hint)
+        err_console.print(hint)
     method = _pick_2fa_method(info, method_pref)
 
     cl.bloks_two_step_verification_entrypoint(context)
@@ -170,18 +171,18 @@ def _manual_bloks_2fa(cl, exc, totp_seed: Optional[str], method_pref: Optional[s
     if method == "backup_codes":
         cl.bloks_two_step_verification_enter_backup_code(context)
     elif method == "trusted_notification":
-        console.print(
+        err_console.print(
             "[i]Instagram is asking you to approve this login in the app — "
             "look for a 'Was this you?' prompt, then press Enter here.[/i]"
         )
     else:
         cl.bloks_two_step_verification_select_method(context, selected_method=method)
         if method != "totp":
-            console.print(f"Instagram is sending the code via {method} — check your {method}…")
+            err_console.print(f"Instagram is sending the code via {method} — check your {method}…")
 
     if totp_seed:
         code = cl.totp_generate_code(totp_seed)
-        console.print("Using generated TOTP code from --totp-seed.")
+        err_console.print("Using generated TOTP code from --totp-seed.")
     else:
         code = typer.prompt(
             "Two-factor code (app code, SMS, or 8-digit backup — or press Enter if you approved in-app)",
@@ -198,11 +199,10 @@ def _manual_bloks_2fa(cl, exc, totp_seed: Optional[str], method_pref: Optional[s
         result = cl.bloks_two_step_verification_verify_code(context, code, challenge=challenge)
     else:
         # in-app approval path: retry entrypoint — IG releases the flow once approved
-        console.print("[i]Checking for in-app approval… (approve 'Was this you?' in the Instagram app)[/i]")
+        err_console.print("[i]Checking for in-app approval… (approve 'Was this you?' in the Instagram app)[/i]")
         result = cl.bloks_two_step_verification_entrypoint(context)
         if isinstance(result, dict) and result.get("status") != "ok":
-            err("Not approved yet — run `ig auth login` again after approving in the app.")
-            raise typer.Exit(1)
+            raise CliError("Not approved yet — run `ig auth login` again after approving in the app.", "auth_required")
     cl.bloks_apply_login_response(result)
     import time
 
@@ -217,12 +217,14 @@ def _manual_bloks_2fa(cl, exc, totp_seed: Optional[str], method_pref: Optional[s
 def login(
     username: Optional[str] = typer.Option(None, "--username", "-u", help="Instagram username"),
     password: Optional[str] = typer.Option(None, "--password", "-p", help="Password (omit to be prompted)"),
-    proxy: Optional[str] = typer.Option(None, help="Proxy URL, e.g. http://user:pass@host:port"),
+    proxy: Optional[str] = typer.Option(
+        None, envvar="IGCLI_PROXY", help="Proxy URL, e.g. http://user:pass@host:port (saved for later commands)"
+    ),
     sessionid: Optional[str] = typer.Option(
         None,
         "--sessionid",
         help="Import a sessionid cookie from a logged-in browser session "
-        "(workaround when password login is rejected)",
+        "(workaround when password login is rejected). Use '-' to paste it hidden or pipe it in.",
     ),
     app_version: Optional[str] = typer.Option(
         None, "--app-version", help="Try a different app profile, e.g. 448.0.0.0.20"
@@ -249,23 +251,29 @@ def login(
 
     If Instagram reports your "version ... is out of date", log in at
     instagram.com in a browser, copy the `sessionid` cookie (DevTools →
-    Application → Cookies) and run `ig auth login --sessionid <value>`.
+    Application → Cookies) and run `ig auth login --sessionid -`.
     """
+    from instagrapi.exceptions import ChallengeRequired, TwoFactorRequired
+
+    from ..igclient import IgClient
+    from ..weblogin import WebLoginError, WebTwoFactorRequired, web_login
+
     cl = IgClient()
     if proxy:
         cl.set_proxy(proxy)
 
+    if sessionid == "-":
+        at_terminal = sys.stdin.isatty()
+        sessionid = typer.prompt("sessionid", hide_input=True, err=True) if at_terminal else sys.stdin.read()
     if sessionid is not None:
         sessionid = sessionid.strip().strip('"').strip("'")
         if len(sessionid) <= 30:
-            err("That doesn't look like a sessionid (too short).")
-            raise typer.Exit(1)
+            raise CliError("That doesn't look like a sessionid (too short).", "usage")
         try:
             cl.login_by_sessionid(sessionid)
         except Exception as e:
             msg = str(e).replace(sessionid, "<redacted>")
-            err(f"Sessionid login failed: {msg}")
-            raise typer.Exit(1)
+            raise CliError(f"Sessionid login failed: {msg}", "auth_required")
         save_session(cl)
         ok(f"Logged in as @{cl.username} via sessionid — session saved to {SESSION_FILE()}")
         return
@@ -274,8 +282,7 @@ def login(
         try:
             cl.set_app(app_version)
         except ValueError as e:
-            err(str(e))
-            raise typer.Exit(1)
+            raise CliError(str(e), "usage")
 
     username = username or typer.prompt("Username")
     password = password or typer.prompt("Password", hide_input=True)
@@ -296,11 +303,11 @@ def login(
                 code = _prompt_2fa(cl, _two_factor_hint(info), totp_seed)
                 login_fn(username, password, verification_code=code)
         except ChallengeRequired:
-            err(
+            raise CliError(
                 "Instagram asked for an extra verification challenge. "
-                "Approve this login in the Instagram app / email and run `ig auth login` again."
+                "Approve this login in the Instagram app / email and run `ig auth login` again.",
+                "challenge_required",
             )
-            raise typer.Exit(1)
         except Exception as e:
             if "out of date" not in str(e):
                 raise
@@ -319,16 +326,15 @@ def login(
             )
             cl.login_by_sessionid(sid)
         except WebTwoFactorRequired as e:
-            err(f"Two-factor authentication required but could not prompt: {e}")
-            raise typer.Exit(1)
+            raise CliError(f"Two-factor authentication required but could not prompt: {e}", "auth_required")
         except WebLoginError as e:
-            err(
+            raise CliError(
                 f"{e}\n\n"
                 "Web login failed. Last resort: copy the `sessionid` cookie from a "
                 "logged-in browser (DevTools → Application → Cookies) and run "
-                "`ig auth login --sessionid <value>`."
+                "`ig auth login --sessionid -`.",
+                "auth_required",
             )
-            raise typer.Exit(1)
 
     save_session(cl)
     user = cl.user_info(cl.user_id)
@@ -337,6 +343,7 @@ def login(
 
 
 @app.command()
+@friendly_errors
 def logout():
     """Remove the saved session."""
     removed = False
@@ -352,6 +359,7 @@ def logout():
 
 @app.command()
 @friendly_errors
+@read_only()
 def status(as_json: bool = typer.Option(False, "--json", help="Raw JSON output")):
     """Show the logged-in account."""
     cl = get_client()
@@ -368,3 +376,23 @@ def status(as_json: bool = typer.Option(False, "--json", help="Raw JSON output")
     console.print(f"  session : {SESSION_FILE()}")
     if meta.get("username") and meta["username"] != info.username:
         warn(f"Saved username was @{meta['username']}")
+
+
+@app.command(name="list")
+@friendly_errors
+@read_only()
+def list_profiles(as_json: bool = typer.Option(False, "--json", help="Raw JSON output")):
+    """List the saved accounts (use one with `ig --profile NAME`)."""
+    active = client.SESSION_FILE()
+    rows = []
+    for path in sorted(client.CONFIG_DIR.glob("session*.json")):
+        name = path.stem.removeprefix("session").removeprefix("_") or "default"
+        meta = state.load_json(path.with_name(path.name.replace("session", "meta", 1)))
+        rows.append({"profile": name, "username": meta.get("username") or "", "active": path == active})
+    if want_json(as_json):
+        dump_json(rows)
+        return
+    if not rows:
+        console.print("No saved accounts. Run `ig auth login`.")
+    for r in rows:
+        console.print(f"{'*' if r['active'] else ' '} {esc(r['profile']):16} @{esc(r['username'])}")

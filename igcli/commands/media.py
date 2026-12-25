@@ -7,7 +7,9 @@ from typing import Optional
 
 import typer
 
-from ..client import friendly_errors, get_client, persist_session
+from ..bulk import DelayOpt, for_each
+from ..client import friendly_errors, get_client, persist_session, read_only
+from ..errors import CliError
 from ..ops import share_media_via_dm
 from ..output import (
     console,
@@ -39,6 +41,7 @@ JsonOpt = typer.Option(False, "--json", help="Raw JSON output")
 
 @app.command()
 @friendly_errors
+@read_only()
 def info(ref: str = typer.Argument(..., help="Post URL, shortcode or pk"), as_json: bool = JsonOpt):
     """Show details of a post."""
     cl = get_client()
@@ -57,23 +60,19 @@ def info(ref: str = typer.Argument(..., help="Post URL, shortcode or pk"), as_js
 
 @app.command()
 @friendly_errors
-def like(refs: list[str] = typer.Argument(...)):
+def like(refs: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Like one or more posts."""
     cl = get_client()
-    for r in refs:
-        cl.media_like(resolve_media_id(cl, r))
-        ok(f"Liked {r}")
+    for_each(refs, lambda r: cl.media_like(resolve_media_id(cl, r)), "Liked", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
-def unlike(refs: list[str] = typer.Argument(...)):
+def unlike(refs: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Unlike one or more posts."""
     cl = get_client()
-    for r in refs:
-        cl.media_unlike(resolve_media_id(cl, r))
-        ok(f"Unliked {r}")
+    for_each(refs, lambda r: cl.media_unlike(resolve_media_id(cl, r)), "Unliked", delay)
     persist_session(cl)
 
 
@@ -88,11 +87,12 @@ def comment(
     cl = get_client()
     c = cl.media_comment(resolve_media_id(cl, ref), text, replied_to_comment_id=reply_to)
     persist_session(cl)
-    ok(f"Comment posted (id {c.pk}).")
+    ok(f"Comment posted (id {c.pk}).", comment_id=str(c.pk))
 
 
 @app.command(name="comments")
 @friendly_errors
+@read_only()
 def list_comments(
     ref: str = typer.Argument(...),
     count: int = typer.Option(20, "--count", "-n"),
@@ -154,6 +154,7 @@ def comment_like(comment_pk: int = typer.Argument(...)):
 
 @app.command()
 @friendly_errors
+@read_only()
 def likers(ref: str = typer.Argument(...), as_json: bool = JsonOpt):
     """Who liked a post."""
     cl = get_client()
@@ -164,45 +165,41 @@ def likers(ref: str = typer.Argument(...), as_json: bool = JsonOpt):
 
 @app.command()
 @friendly_errors
-def save(refs: list[str] = typer.Argument(...), collection: Optional[int] = typer.Option(None, "--collection")):
+def save(
+    refs: list[str] = typer.Argument(...),
+    collection: Optional[int] = typer.Option(None, "--collection"),
+    delay: float = DelayOpt,
+):
     """Save posts (optionally to a collection pk)."""
     cl = get_client()
-    for r in refs:
-        cl.media_save(resolve_media_id(cl, r), collection_pk=collection)
-        ok(f"Saved {r}")
+    for_each(refs, lambda r: cl.media_save(resolve_media_id(cl, r), collection_pk=collection), "Saved", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
-def unsave(refs: list[str] = typer.Argument(...)):
+def unsave(refs: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Remove posts from saved."""
     cl = get_client()
-    for r in refs:
-        cl.media_unsave(resolve_media_id(cl, r))
-        ok(f"Unsaved {r}")
+    for_each(refs, lambda r: cl.media_unsave(resolve_media_id(cl, r)), "Unsaved", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
-def archive(refs: list[str] = typer.Argument(...)):
+def archive(refs: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Archive your posts."""
     cl = get_client()
-    for r in refs:
-        cl.media_archive(resolve_media_id(cl, r))
-        ok(f"Archived {r}")
+    for_each(refs, lambda r: cl.media_archive(resolve_media_id(cl, r)), "Archived", delay)
     persist_session(cl)
 
 
 @app.command()
 @friendly_errors
-def unarchive(refs: list[str] = typer.Argument(...)):
+def unarchive(refs: list[str] = typer.Argument(...), delay: float = DelayOpt):
     """Unarchive your posts."""
     cl = get_client()
-    for r in refs:
-        cl.media_unarchive(resolve_media_id(cl, r))
-        ok(f"Unarchived {r}")
+    for_each(refs, lambda r: cl.media_unarchive(resolve_media_id(cl, r)), "Unarchived", delay)
     persist_session(cl)
 
 
@@ -214,8 +211,7 @@ def edit(
 ):
     """Edit your post's caption."""
     if caption is None:
-        err("Nothing to update — pass --caption.")
-        raise typer.Exit(1)
+        raise CliError("Nothing to update — pass --caption.", "usage")
     cl = get_client()
     cl.media_edit(resolve_media_id(cl, ref), caption)
     persist_session(cl)
@@ -265,7 +261,7 @@ def download(
     pk = resolve_media_pk(cl, ref)
     m = cl.media_info(pk)
     for p in download_media(cl, m, out):
-        ok(f"Saved {p}")
+        ok(f"Saved {p}", file=str(p))
     persist_session(cl)
 
 
@@ -284,6 +280,7 @@ def share(
 
 @app.command()
 @friendly_errors
+@read_only()
 def view(
     ref: str = typer.Argument(..., help="Post/reel URL, shortcode or pk"),
     width: int = typer.Option(60, "--width", "-w", help="Render width in columns"),
@@ -298,8 +295,10 @@ def view(
     persist_session(cl)
     urls = media_urls(m)
     if not urls:
-        err("No viewable media on this post.")
-        raise typer.Exit(1)
+        raise CliError("No viewable media on this post.", "not_found")
+    if want_json(False):
+        dump_json({"pk": str(m.pk), "urls": urls})
+        return
     from ..render import show
 
     for i, u in enumerate(urls):
@@ -313,6 +312,7 @@ def view(
 
 @app.command()
 @friendly_errors
+@read_only(deny=("open_browser",))
 def url(
     ref: str = typer.Argument(..., help="Post/reel URL, shortcode or pk"),
     open_browser: bool = typer.Option(False, "--open", "-o", help="Open in browser"),
